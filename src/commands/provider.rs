@@ -1,6 +1,7 @@
 //! `jig provider`: list providers, scaffold a new one, call an op directly.
 
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Subcommand, ValueEnum};
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::brand;
 use crate::config::Config;
-use crate::output::{Ctx, emit};
+use crate::output::{Ctx, emit, error_doc};
 use crate::paths;
 use crate::providers::{self, Context, Kind, Origin, Provider, Request};
 
@@ -63,16 +64,19 @@ pub enum Lang {
     Rust,
 }
 
-pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
+/// Returns the exit code: `call` reports a failed template command (non-zero or signal) as 1
+/// while still printing its result.
+pub fn run(ctx: &Ctx, action: Action) -> Result<ExitCode> {
+    let ok = |r: Result<()>| r.map(|()| ExitCode::SUCCESS);
     match action {
-        Action::Ls { kind } => ls(ctx, kind),
+        Action::Ls { kind } => ok(ls(ctx, kind)),
         Action::New {
             kind,
             name,
             lang,
             dir,
             dry_run,
-        } => new(ctx, kind, &name, lang, &dir, dry_run),
+        } => ok(new(ctx, kind, &name, lang, &dir, dry_run)),
         Action::Call {
             kind,
             name,
@@ -128,7 +132,7 @@ fn call(
     params: Option<&str>,
     dry_run: bool,
     args: Vec<String>,
-) -> Result<()> {
+) -> Result<ExitCode> {
     let mut params: Value = match params {
         Some(p) => serde_json::from_str(p).context("--params must be JSON")?,
         None => json!({}),
@@ -141,16 +145,41 @@ fn call(
     }
     let project = paths::project(&std::env::current_dir()?)?;
     let cfg = Config::load(&project)?;
-    let (provider, _) = providers::resolve(&cfg, &project, ctx, kind, name)?;
+    let (provider, origin) = providers::resolve(&cfg, &project, ctx, kind, name)?;
     let req = Request::new(kind, op, params, Context::new(ctx, &project, dry_run));
-    let result = provider.call(&req)?;
+    let called = provider.call(&req);
     let events = provider.take_events();
+    let result = match called {
+        Ok(r) => r,
+        // Keep the events the provider sent before failing.
+        Err(e) if ctx.json => {
+            let mut doc = error_doc(&e);
+            doc["events"] = json!(events);
+            println!("{doc:#}");
+            return Ok(ExitCode::from(1));
+        }
+        Err(e) => return Err(e),
+    };
     emit(ctx, &json!({ "result": result, "events": events }), || {
         format!(
             "{}\n",
             serde_json::to_string_pretty(&result).unwrap_or_default()
         )
-    })
+    })?;
+    let template = matches!(origin, Origin::Global | Origin::Project);
+    let code = result.get("exit_code");
+    if template && !dry_run && code != Some(&json!(0)) {
+        if !ctx.json {
+            let how = code
+                .and_then(|c| c.as_i64())
+                .map_or("was killed by a signal".to_string(), |c| {
+                    format!("exited with {c}")
+                });
+            eprintln!("error: {kind} provider `{name}` op `{op}` {how}");
+        }
+        return Ok(ExitCode::from(1));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn new(ctx: &Ctx, kind: Kind, name: &str, lang: Lang, dir: &Path, dry_run: bool) -> Result<()> {
@@ -237,14 +266,26 @@ if [ "${{1:-}}" = "--jig-describe" ]; then
 fi
 # One JSON request on stdin: {{"protocol":1,"kind":"{kind}","op":"…","params":{{…}},"context":{{…}}}}
 request=$(cat)
-# Logs go to stderr. Progress events go to stdout before the response, one per line:
-#   echo '{{"event":"progress","message":"working"}}'
-# Last line: the response. On failure:
-#   echo '{{"ok":false,"error":{{"message":"what went wrong","code":"unsupported"}}}}'; exit 1
-echo '{{"ok":true,"result":{{}}}}'
+# jig always writes "op" before "params", so its first occurrence is the op (no jq needed;
+# use jq for params, e.g. `printf '%s' "$request" | jq -r .params.target`).
+op=${{request#*\"op\":\"}}
+op=${{op%%\"*}}
+case "$op" in
+  {cases})
+    # Do the work for "$op" here. Logs go to stderr. Progress events go to stdout before
+    # the response, one per line:
+    #   echo '{{"event":"progress","message":"working"}}'
+    echo '{{"ok":true,"result":{{}}}}'
+    ;;
+  *)
+    echo "{{\"ok\":false,\"error\":{{\"message\":\"{name} does not support $op\",\"code\":\"unsupported\"}}}}"
+    exit 1
+    ;;
+esac
 "#,
         bin = brand::BIN,
         doc = PROTOCOL_DOC,
+        cases = kind.ops().join("|"),
         describe = describe(kind, name, ops)
     )
 }
@@ -320,6 +361,9 @@ fn cargo_toml(exe: &str) -> String {
 name = "{exe}"
 version = "0.1.0"
 edition = "2021"
+
+# Its own workspace, so it builds even when generated inside another Cargo project.
+[workspace]
 
 [dependencies]
 serde_json = "1"

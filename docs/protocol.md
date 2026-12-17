@@ -51,12 +51,14 @@ status = "fly status --app {{app}}"
 logs = { sh = 'fly logs --app "$JIG_VAR_APP" "$@" | tail -n 100' }
 ```
 
-- `{{name}}` is replaced by the `name` param (string, number or bool), or by `project_root`
-  / `worktree` from the context. A placeholder with no value is an error naming it.
+- `{{name}}`, where `name` is `[A-Za-z_][A-Za-z0-9_]*`, is replaced by the `name` param
+  (string, number or bool), or by `project_root` / `worktree` from the context. A placeholder
+  with no value is an error naming it. Any other `{{…}}`, like `{{.Names}}` for
+  `docker ps --format`, is left as it is.
 - `{{args}}` as a whole element expands to the extra arguments (`params.args`), one argument
   each. It can't be part of a larger string.
 - `sh` templates get every value as `$JIG_VAR_<NAME>` (upper-cased, non-alphanumerics become
-  `_`) and the extra arguments as `"$@"`. `{{…}}` in an `sh` template is an error.
+  `_`) and the extra arguments as `"$@"`. Nothing in an `sh` script is substituted.
 - The command runs in the project root with stdin, stdout and stderr inherited (stdout goes
   to stderr under `--json`). The result is `{"exit_code": <n>}` (`null` if killed by a
   signal). With `--dry-run` nothing runs and the result is `{"dry_run": true, "argv": […]}`
@@ -111,9 +113,11 @@ Every line except the last is an **event**; the last line is the **response**.
 {"ok": true, "result": {"url": "https://…", "id": "dep_123"}}
 ```
 
-- **Events** must be objects with an `event` field. jig prints each event's `message` (or the
-  raw line) to stderr as it arrives; under `--json` it collects them and returns them next to
-  the result instead. A stdout line that isn't an event, before the last, is a protocol error.
+- **Events** are objects with an `event` field and no `ok` field. jig prints each event's
+  `message` (or the raw line) to stderr the moment the line arrives; under `--json` it
+  collects them and returns them next to the result, or next to the error if the call fails.
+  Any other line is the response, so it must be the last: more output after it is a protocol
+  error.
 - **Success:** `{"ok": true, "result": <any>}`, exit 0.
 - **Failure:** `{"ok": false, "error": {"message": "…", "code": "…", "hint": "…"}}`, exit
   non-zero. jig shows your `message` (prefixed with the executable's name), `code`
@@ -181,7 +185,9 @@ jig provider call deploy rsync deploy --params '{"target":"host:/srv/app"}'
 jig --json provider call deploy rsync deploy --dry-run --params '{"target":"x"}'
 ```
 
-`jig provider call` prints the result (or, with `--json`, `{"result": …, "events": […]}`).
+`jig provider call` prints the result (or, with `--json`, `{"result": …, "events": […]}`;
+on failure `{"error": {…}, "events": […]}`). For a template provider it exits 1 when the
+command's `exit_code` is non-zero or `null`, still printing the result.
 
 ### Installing
 

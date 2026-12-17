@@ -177,26 +177,27 @@ impl Cli {
 }
 
 pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    if let Commands::External(args) = &cli.command {
-        let ctx = cli.ctx();
-        let name = args[0].to_string_lossy();
-        if !plugins::discover().iter().any(|p| p.name == name) && !plugins::exists_but_broken(&name)
-        {
-            plugins::unknown_command(&name);
+    let ctx = cli.ctx();
+    match cli.command {
+        Commands::External(args) => {
+            let name = args[0].to_string_lossy();
+            if !plugins::discover().iter().any(|p| p.name == name)
+                && !plugins::exists_but_broken(&name)
+            {
+                plugins::unknown_command(&name);
+            }
+            let project = crate::paths::project(&std::env::current_dir()?)?;
+            plugins::exec(&ctx, &project, &name, &args[1..])
         }
-        let project = crate::paths::project(&std::env::current_dir()?)?;
-        return plugins::exec(&ctx, &project, &name, &args[1..]);
+        Commands::Provider { action } => provider::run(&ctx, action),
+        command => run_builtin(&ctx, command).map(|()| ExitCode::SUCCESS),
     }
-    run_builtin(cli).map(|()| ExitCode::SUCCESS)
 }
 
-fn run_builtin(cli: Cli) -> anyhow::Result<()> {
-    let ctx = cli.ctx();
-    let ctx = &ctx;
-    match cli.command {
-        Commands::External(_) => unreachable!("handled in run"),
+fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
+    match command {
+        Commands::External(_) | Commands::Provider { .. } => unreachable!("handled in run"),
         Commands::Plugin { action } => plugin::run(ctx, action),
-        Commands::Provider { action } => provider::run(ctx, action),
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, crate::brand::BIN, &mut std::io::stdout());

@@ -11,7 +11,11 @@ fn fixtures() -> PathBuf {
 
 /// A `jig` with isolated config/data/state, `extra` then the fixtures dir on PATH.
 fn jig(cwd: &Path, home: &Path, extra: &[&Path]) -> Command {
-    let mut c = Command::cargo_bin("jig").unwrap();
+    Command::from_std(jig_std(cwd, home, extra))
+}
+
+fn jig_std(cwd: &Path, home: &Path, extra: &[&Path]) -> Std {
+    let mut c = Std::new(assert_cmd::cargo::cargo_bin("jig"));
     let path = std::env::var_os("PATH").unwrap();
     let dirs = extra
         .iter()
@@ -356,4 +360,174 @@ fn provider_new_refuses_overwrite_and_supports_dry_run() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("exists"));
+}
+
+#[test]
+fn template_non_variable_braces_pass_through() {
+    let d = tempfile::tempdir().unwrap();
+    global(
+        d.path(),
+        "[providers.deploy.go]\ndeploy = [\"printf\", \"%s|\", \"{{.Names}}\", \"{{ json . }}\", \"{{who}}\"]\n\
+         status = { sh = 'printf \"%s|\" \"{{.Status}}\"' }\n",
+    );
+    jig(d.path(), d.path(), &[])
+        .args([
+            "provider",
+            "call",
+            "deploy",
+            "go",
+            "deploy",
+            "--params",
+            r#"{"who":"w"}"#,
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("{{.Names}}|{{ json . }}|w|"));
+    jig(d.path(), d.path(), &[])
+        .args(["provider", "call", "deploy", "go", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("{{.Status}}|"));
+}
+
+#[test]
+fn template_failure_exits_non_zero_with_result() {
+    let d = tempfile::tempdir().unwrap();
+    global(
+        d.path(),
+        "[providers.deploy.f]\ndeploy = [\"sh\", \"-c\", \"exit 4\"]\nstatus = [\"sh\", \"-c\", \"kill -9 $$\"]\n",
+    );
+    let v = json_err(
+        jig(d.path(), d.path(), &[]).args(["--json", "provider", "call", "deploy", "f", "deploy"]),
+    );
+    assert_eq!(v["result"]["exit_code"], 4);
+    let v = json_err(
+        jig(d.path(), d.path(), &[]).args(["--json", "provider", "call", "deploy", "f", "status"]),
+    );
+    assert_eq!(v["result"]["exit_code"], Value::Null);
+    jig(d.path(), d.path(), &[])
+        .args(["provider", "call", "deploy", "f", "deploy"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("exited with 4"));
+}
+
+#[test]
+fn exec_provider_events_stream_before_exit() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let d = tempfile::tempdir().unwrap();
+    let bin = d.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let marker = d.path().join("go");
+    // Emits an event, then blocks until the test has seen it (or gives up after ~10s).
+    script(
+        &bin,
+        "jig-provider-deploy-slow",
+        "cat >/dev/null\necho '{\"event\":\"progress\",\"message\":\"step one\"}'\n\
+         i=0; while [ ! -f \"$MARKER\" ]; do i=$((i+1)); [ $i -gt 200 ] && exit 9; sleep 0.05; done\n\
+         echo '{\"ok\":true,\"result\":{}}'\n",
+    );
+    let mut child = jig_std(d.path(), d.path(), &[&bin])
+        .args(["provider", "call", "deploy", "slow", "deploy"])
+        .env("MARKER", &marker)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let err = child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(err).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let seen = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(seen, "step one");
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "event arrived only after exit"
+    );
+    std::fs::write(&marker, "").unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn exec_provider_events_kept_on_error() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = d.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    script(
+        &bin,
+        "jig-provider-deploy-half",
+        "cat >/dev/null\necho '{\"event\":\"progress\",\"message\":\"built\"}'\n\
+         echo '{\"ok\":false,\"error\":{\"message\":\"upload failed\"}}'\nexit 1\n",
+    );
+    let v = json_err(
+        jig(d.path(), d.path(), &[&bin])
+            .args(["--json", "provider", "call", "deploy", "half", "deploy"]),
+    );
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("upload failed")
+    );
+    assert_eq!(v["error"]["code"], "provider_error");
+    assert_eq!(v["events"][0]["message"], "built");
+}
+
+#[test]
+fn exec_provider_non_event_before_response_errors() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = d.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    script(
+        &bin,
+        "jig-provider-deploy-chatty",
+        "cat >/dev/null\necho 'some log'\necho '{\"ok\":true,\"result\":{}}'\n",
+    );
+    jig(d.path(), d.path(), &[&bin])
+        .args(["provider", "call", "deploy", "chatty", "deploy"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("line 1 is not an event"));
+}
+
+#[test]
+fn provider_new_sh_skeleton_rejects_unknown_op() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    jig(d.path(), d.path(), &[])
+        .args(["provider", "new", "deploy", "demo", "--dir"])
+        .arg(&out)
+        .assert()
+        .success();
+    let v = json_err(
+        jig(d.path(), d.path(), &[&out])
+            .args(["--json", "provider", "call", "deploy", "demo", "frobnicate"])
+            .args(["--params", r#"{"op":"deploy"}"#]),
+    );
+    assert_eq!(v["error"]["code"], "unsupported");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("frobnicate")
+    );
+}
+
+#[test]
+fn provider_new_rust_is_its_own_workspace() {
+    let d = tempfile::tempdir().unwrap();
+    jig(d.path(), d.path(), &[])
+        .args(["provider", "new", "agent", "r", "--lang", "rust"])
+        .assert()
+        .success();
+    let toml = std::fs::read_to_string(d.path().join("jig-provider-agent-r/Cargo.toml")).unwrap();
+    assert!(toml.lines().any(|l| l.trim() == "[workspace]"), "{toml}");
 }

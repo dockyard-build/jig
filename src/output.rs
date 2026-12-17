@@ -79,14 +79,17 @@ fn to_jig_error(err: &anyhow::Error) -> JigError {
     }
 }
 
+/// The `{"error": {message, code, hint}}` document printed under --json.
+pub fn error_doc(err: &anyhow::Error) -> serde_json::Value {
+    let e = to_jig_error(err);
+    serde_json::json!({ "error": { "message": e.message, "code": e.code, "hint": e.hint } })
+}
+
 /// Report a failure: a JSON error document on stdout under --json, else `error:`/`hint:` on stderr.
 pub fn report_error(ctx: &Ctx, err: &anyhow::Error) -> ExitCode {
     let e = to_jig_error(err);
     if ctx.json {
-        let doc = serde_json::json!({
-            "error": { "message": e.message, "code": e.code, "hint": e.hint }
-        });
-        println!("{doc:#}");
+        println!("{:#}", error_doc(err));
     } else {
         eprintln!("error: {}", e.message);
         if let Some(h) = &e.hint {

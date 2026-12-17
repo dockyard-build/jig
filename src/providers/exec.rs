@@ -66,14 +66,8 @@ impl Exec {
             .unwrap_or_else(|| self.path.display().to_string())
     }
 
-    /// Forward one event line: to stderr for humans, into `events` under --json.
-    fn event(&self, line: &str, n: usize, json: bool) -> Result<()> {
-        let v: Value = serde_json::from_str(line).ok().filter(|v: &Value| v.get("event").is_some()).ok_or_else(|| {
-            anyhow!(
-                "{}: stdout line {n} is not an event (`{{\"event\": …}}`); only the last line may be the response, logs belong on stderr",
-                self.exe()
-            )
-        })?;
+    /// Forward one event: to stderr for humans, into `events` under --json.
+    fn event(&self, v: Value, line: &str, json: bool) {
         if json {
             self.events.borrow_mut().push(v);
         } else {
@@ -82,14 +76,20 @@ impl Exec {
                 None => eprintln!("{line}"),
             }
         }
-        Ok(())
     }
 
-    /// Read stdout to the end, forwarding events as they arrive; returns the last line.
+    /// Read stdout to the end, forwarding each event the moment it arrives; returns the one
+    /// non-event line (the response candidate), which must be the last.
     fn read(&self, child: &mut Child, json: bool) -> Result<Option<String>> {
         let out = child.stdout.take().expect("piped");
         let mut reader = BufReader::new(out.take(MAX_STDOUT + 1));
         let (mut last, mut total, mut n) = (None::<(usize, String)>, 0u64, 0usize);
+        let not_last = |at: usize| {
+            anyhow!(
+                "{}: stdout line {at} is not an event (`{{\"event\": …}}`) but more output followed; only the last line may be the response, logs belong on stderr",
+                self.exe()
+            )
+        };
         let mut buf = Vec::new();
         loop {
             buf.clear();
@@ -112,8 +112,14 @@ impl Exec {
             if line.is_empty() {
                 continue;
             }
-            if let Some((at, prev)) = last.replace((n, line.to_string())) {
-                self.event(&prev, at, json)?;
+            if let Some((at, _)) = last {
+                return Err(not_last(at));
+            }
+            match serde_json::from_str::<Value>(line) {
+                Ok(v) if v.get("event").is_some() && v.get("ok").is_none() => {
+                    self.event(v, line, json)
+                }
+                _ => last = Some((n, line.to_string())),
             }
         }
     }

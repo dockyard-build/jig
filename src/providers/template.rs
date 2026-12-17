@@ -5,7 +5,7 @@
 //! - `op = "prog --flag {{var}}"`: shorthand, split like a shell would (shlex) *before*
 //!   substitution, so values can never add arguments.
 //! - `op = { sh = "…" }`: run by `sh -c`; values arrive as `$JIG_VAR_<NAME>` and `params.args`
-//!   as `"$@"`, never interpolated into the script.
+//!   as `"$@"`, never interpolated into the script (`{{…}}` in it is left alone).
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -80,23 +80,38 @@ fn args(req: &Request) -> Result<Vec<String>> {
     }
 }
 
+/// A placeholder name: `[A-Za-z_][A-Za-z0-9_]*`. Anything else in `{{…}}` is literal text.
+fn ident(s: &str) -> Option<&str> {
+    let s = s.trim();
+    let mut c = s.chars();
+    let ok = c
+        .next()
+        .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+        && c.all(|x| x.is_ascii_alphanumeric() || x == '_');
+    ok.then_some(s)
+}
+
 /// The placeholder name if `s` is exactly one `{{name}}`.
 fn whole(s: &str) -> Option<&str> {
-    let inner = s.strip_prefix("{{")?.strip_suffix("}}")?;
-    (!inner.contains("{{") && !inner.contains("}}")).then(|| inner.trim())
+    ident(s.strip_prefix("{{")?.strip_suffix("}}")?)
 }
 
 /// Replace every `{{name}}` in `s`; a placeholder with no value is an error naming it.
+/// Other `{{…}}` (e.g. Go templates like `{{.Names}}`) pass through untouched.
 fn substitute(s: &str, vars: &BTreeMap<String, Value>) -> Result<String> {
     let mut out = String::new();
     let mut rest = s;
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
-        let end = after
+        let found = after
             .find("}}")
-            .ok_or_else(|| var_error(format!("unclosed `{{{{` in `{s}`")))?;
-        let name = after[..end].trim();
+            .and_then(|end| ident(&after[..end]).map(|n| (n, end)));
+        let Some((name, end)) = found else {
+            out.push_str("{{");
+            rest = after;
+            continue;
+        };
         if name == ARGS {
             return Err(var_error(format!(
                 "`{{{{args}}}}` must be a whole argument on its own, not part of `{s}`"
@@ -185,13 +200,6 @@ impl Template {
     }
 
     fn run_sh(&self, script: &str, req: &Request) -> Result<Value> {
-        if script.contains("{{") {
-            bail!(
-                "{}: `sh` templates read values from ${}VAR_<NAME>, not `{{{{…}}}}`",
-                self.what(&req.op),
-                brand::ENV_PREFIX
-            );
-        }
         if req.context.dry_run {
             eprintln!(
                 "would run: sh -c {}",
@@ -269,7 +277,12 @@ mod tests {
         assert_eq!(substitute("--a={{a}}/{{ n }}", &vars).unwrap(), "--a=x y/3");
         let e = substitute("{{nope}}", &vars).unwrap_err().to_string();
         assert!(e.contains("`nope`"), "{e}");
-        assert!(substitute("{{a", &vars).is_err());
+        assert_eq!(substitute("{{a", &vars).unwrap(), "{{a");
+        assert_eq!(
+            substitute("{{.Names}} {{a}}", &vars).unwrap(),
+            "{{.Names}} x y"
+        );
+        assert_eq!(substitute("{{ json . }}", &vars).unwrap(), "{{ json . }}");
         assert!(substitute("x{{args}}", &vars).is_err());
         assert_eq!(whole("{{ args }}"), Some("args"));
         assert_eq!(whole("{{a}}{{b}}"), None);
