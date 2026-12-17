@@ -81,25 +81,29 @@ fn stored(project: &Project) -> Result<Option<String>> {
 }
 
 pub fn status(project: &Project) -> Result<TrustStatus> {
-    let t = load_toml(project)?;
-    let fp = fingerprint(&t);
+    status_of(project, &load_toml(project)?)
+}
+
+/// Status of an already-loaded table, so callers act on exactly what they showed.
+pub fn status_of(project: &Project, t: &toml::Table) -> Result<TrustStatus> {
+    let fp = fingerprint(t);
     if fp.is_empty() {
         return Ok(TrustStatus::NotNeeded);
     }
     Ok(match stored(project)? {
         Some(s) if s == fp => TrustStatus::Trusted,
         Some(_) => TrustStatus::Changed {
-            commands: command_lines(&t),
+            commands: command_lines(t),
         },
         None => TrustStatus::Untrusted {
-            commands: command_lines(&t),
+            commands: command_lines(t),
         },
     })
 }
 
-/// Record the project's current commands as trusted.
-pub fn record(project: &Project) -> Result<()> {
-    let fp = fingerprint(&load_toml(project)?);
+/// Record the commands in `t` (the table that was shown) as trusted.
+pub fn record(project: &Project, t: &toml::Table) -> Result<()> {
+    let fp = fingerprint(t);
     state::update(STORE, |m: &mut BTreeMap<String, String>| {
         m.insert(project.trust_key(), fp);
         Ok(())
@@ -124,15 +128,14 @@ pub fn untrusted_error() -> anyhow::Error {
         )
         .into(),
         format!(
-            "review them, then run `{} trust` (or `{} trust --yes`)",
-            brand::BIN,
-            brand::BIN
+            "review them with `{b} trust --show`, then run `{b} trust` or `{b} trust --yes`",
+            b = brand::BIN
         ),
     )
 }
 
 /// Ask on stderr; true on yes.
-pub fn confirm(commands: &[String]) -> Result<bool> {
+pub fn confirm(commands: &[String], input: &mut impl BufRead) -> Result<bool> {
     eprintln!("{} defines these commands:\n", brand::PROJECT_FILE);
     for c in commands {
         eprintln!("{c}\n");
@@ -140,23 +143,24 @@ pub fn confirm(commands: &[String]) -> Result<bool> {
     eprint!("Trust these commands? [y/N] ");
     std::io::stderr().flush()?;
     let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
+    input.read_line(&mut line)?;
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
 /// Gate for anything that runs project-defined commands.
 pub fn require(ctx: &Ctx, project: &Project) -> Result<()> {
-    match status(project)? {
+    require_with(ctx, project, &mut std::io::stdin().lock())
+}
+
+pub fn require_with(ctx: &Ctx, project: &Project, input: &mut impl BufRead) -> Result<()> {
+    let t = load_toml(project)?;
+    match status_of(project, &t)? {
         TrustStatus::NotNeeded | TrustStatus::Trusted => Ok(()),
         TrustStatus::Untrusted { commands } | TrustStatus::Changed { commands } => {
-            if !ctx.interactive {
+            if !ctx.interactive || !confirm(&commands, input)? {
                 return Err(untrusted_error());
             }
-            if confirm(&commands)? {
-                record(project)
-            } else {
-                Err(untrusted_error())
-            }
+            record(project, &t)
         }
     }
 }

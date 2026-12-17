@@ -25,6 +25,10 @@ fn ctx(interactive: bool) -> Ctx {
     }
 }
 
+fn toml_of(d: &tempfile::TempDir) -> toml::Table {
+    toml::from_str(&std::fs::read_to_string(d.path().join("jig.toml")).unwrap()).unwrap()
+}
+
 fn git(dir: &Path, args: &[&str]) {
     let ok = Command::new("git")
         .args([
@@ -70,7 +74,7 @@ fn trust_then_change_reprompts() {
         trust::status(&p).unwrap(),
         TrustStatus::Untrusted { .. }
     ));
-    trust::record(&p).unwrap();
+    trust::record(&p, &toml_of(&d)).unwrap();
     assert_eq!(trust::status(&p).unwrap(), TrustStatus::Trusted);
     trust::require(&ctx(false), &p).unwrap();
     std::fs::write(d.path().join("jig.toml"), "[run]\ndev = \"rm -rf ~\"\n").unwrap();
@@ -93,7 +97,7 @@ fn worktree_shares_trust() {
     let main = project(d.path()).unwrap();
     let other = project(&wt).unwrap();
     assert_ne!(main.root, other.root);
-    trust::record(&main).unwrap();
+    trust::record(&main, &toml_of(&d)).unwrap();
     assert_eq!(trust::status(&other).unwrap(), TrustStatus::Trusted);
 }
 
@@ -127,7 +131,8 @@ fn cli_json_and_yes() {
     };
     let o = jig(&["--json", "trust"]);
     assert!(!o.status.success());
-    assert!(String::from_utf8_lossy(&o.stdout).contains("jig trust --yes"));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("jig trust --yes") && out.contains("jig trust --show"));
     let o = jig(&["--json", "--yes", "trust"]);
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["trusted"], true);
@@ -143,4 +148,31 @@ fn cli_json_and_yes() {
         serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()["revoked"],
         false
     );
+}
+
+#[test]
+fn interactive_decline_records_nothing_accept_records() {
+    let d = repo("[run]\ndev = \"npm run dev\"\n");
+    let p = project(d.path()).unwrap();
+    let err = trust::require_with(&ctx(true), &p, &mut "n\n".as_bytes()).unwrap_err();
+    assert_eq!(err.downcast_ref::<JigError>().unwrap().code, "untrusted");
+    assert!(matches!(
+        trust::status(&p).unwrap(),
+        TrustStatus::Untrusted { .. }
+    ));
+    trust::require_with(&ctx(true), &p, &mut "y\n".as_bytes()).unwrap();
+    assert_eq!(trust::status(&p).unwrap(), TrustStatus::Trusted);
+}
+
+#[test]
+fn trust_records_the_shown_table_not_the_disk() {
+    let d = repo("[run]\ndev = \"a\"\n");
+    let p = project(d.path()).unwrap();
+    let shown = toml_of(&d);
+    std::fs::write(d.path().join("jig.toml"), "[run]\ndev = \"b\"\n").unwrap();
+    trust::record(&p, &shown).unwrap();
+    assert!(matches!(
+        trust::status(&p).unwrap(),
+        TrustStatus::Changed { .. }
+    ));
 }

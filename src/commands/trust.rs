@@ -36,32 +36,22 @@ pub fn run(ctx: &Ctx, opts: Opts) -> Result<()> {
         );
     }
 
-    let (mut trusted, commands) = match trust::status(&project)? {
+    let table = trust::load_toml(&project)?;
+    let (mut trusted, commands) = match trust::status_of(&project, &table)? {
         TrustStatus::NotNeeded => (true, vec![]),
-        TrustStatus::Trusted => (true, trust::command_lines(&trust::load_toml(&project)?)),
+        TrustStatus::Trusted => (true, trust::command_lines(&table)),
         TrustStatus::Untrusted { commands } | TrustStatus::Changed { commands } => {
             (false, commands)
         }
     };
 
     if !trusted && !opts.show {
-        if !ctx.yes {
-            if !ctx.interactive {
-                return Err(crate::output::hint(
-                    crate::output::JigError::new("untrusted", "not interactive; can't ask").into(),
-                    format!("pass --yes: `{} trust --yes`", crate::brand::BIN),
-                ));
-            }
-            if !trust::confirm(&commands)? {
-                eprintln!("Not trusted");
-                return emit(
-                    ctx,
-                    &serde_json::json!({ "trusted": false, "key": key, "commands": commands }),
-                    String::new,
-                );
-            }
+        if !ctx.yes
+            && !(ctx.interactive && trust::confirm(&commands, &mut std::io::stdin().lock())?)
+        {
+            return Err(trust::untrusted_error());
         }
-        trust::record(&project)?;
+        trust::record(&project, &table)?;
         trusted = true;
     }
 
