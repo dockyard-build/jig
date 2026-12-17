@@ -55,6 +55,11 @@ impl JigError {
             hint: None,
         }
     }
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> JigError {
+        self.hint = Some(hint.into());
+        self
+    }
 }
 
 impl fmt::Display for JigError {
@@ -96,5 +101,6 @@ pub fn report_error(ctx: &Ctx, err: &anyhow::Error) -> ExitCode {
             eprintln!("hint: {h}");
         }
     }
-    ExitCode::from(1)
+    // A bad invocation exits 2, like clap's own usage errors.
+    ExitCode::from(if e.code == "usage" { 2 } else { 1 })
 }

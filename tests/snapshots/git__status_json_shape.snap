@@ -1,0 +1,24 @@
+---
+source: tests/git.rs
+expression: json(&out)
+---
+{
+  "ahead": 1,
+  "base": "main",
+  "behind": 0,
+  "branch": "main",
+  "changes": [
+    {
+      "area": "src",
+      "kind": "modified",
+      "path": "src/a.rs",
+      "staged": false
+    },
+    {
+      "area": ".",
+      "kind": "untracked",
+      "path": "top.txt",
+      "staged": false
+    }
+  ]
+}

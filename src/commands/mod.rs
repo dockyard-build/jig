@@ -1,12 +1,17 @@
+pub mod branch;
 pub mod clean;
 pub mod clone;
 pub mod config;
 pub mod deploy;
 pub mod doctor;
+pub mod gh;
 pub mod open;
 pub mod perf;
 pub mod plugin;
 pub mod provider;
+pub mod save;
 pub mod shell;
 pub mod start;
+pub mod status;
+pub mod sync;
 pub mod trust;

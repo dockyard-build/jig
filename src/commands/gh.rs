@@ -1,0 +1,220 @@
+//! Commands backed by the GitHub CLI: pr, prs, ci.
+
+use std::fmt::Write;
+use std::process::ExitCode;
+
+use anyhow::{Result, bail};
+use clap::Args;
+use serde_json::{Value, json};
+
+use crate::git;
+use crate::output::{Ctx, JigError, emit};
+use crate::util::git as run_git;
+
+#[derive(Args)]
+pub struct PrOpts {
+    /// Open the PR as a draft
+    #[arg(long)]
+    pub draft: bool,
+    /// Branch to open the PR against (default: the base branch)
+    #[arg(long)]
+    pub base: Option<String>,
+    /// Show what would happen without pushing or creating anything
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+pub fn pr(ctx: &Ctx, o: PrOpts) -> Result<()> {
+    let root = git::repo_root(&std::env::current_dir()?)?;
+    git::require_gh()?;
+    let base = match o.base {
+        Some(b) => b,
+        None => git::base_branch(&root)?,
+    };
+    let Some(branch) = git::current_branch(&root)? else {
+        return Err(JigError::new(
+            "detached_head",
+            "HEAD is detached, switch to a branch first",
+        )
+        .into());
+    };
+    if branch == base {
+        return Err(JigError::new(
+            "on_base_branch",
+            format!("you are on `{base}`, there is nothing to open a PR from"),
+        )
+        .with_hint(format!("{} branch new <name>", crate::brand::BIN))
+        .into());
+    }
+    if o.dry_run {
+        return emit(
+            ctx,
+            &json!({"dry_run": true, "branch": branch, "base": base, "draft": o.draft}),
+            || format!("would push {branch} and open a PR against {base}\n"),
+        );
+    }
+    eprintln!("pushing {branch}");
+    run_git(&["push", "-u", "origin", &branch], &root)?;
+    if let Ok(url) = git::gh(&root, &["pr", "view", "--json", "url", "--jq", ".url"]) {
+        if !url.is_empty() {
+            return emit(ctx, &json!({"url": url, "created": false}), || {
+                format!("{url}\n")
+            });
+        }
+    }
+    let mut args = vec!["pr", "create", "--fill", "--base", &base];
+    if o.draft {
+        args.push("--draft");
+    }
+    let out = git::gh(&root, &args)?;
+    let url = out.lines().last().unwrap_or("").trim().to_string();
+    emit(ctx, &json!({"url": url, "created": true}), || {
+        format!("{url}\n")
+    })
+}
+
+fn failed(state: &str) -> bool {
+    matches!(
+        state.to_uppercase().as_str(),
+        "FAILURE" | "FAIL" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED"
+    )
+}
+
+/// "passing", "failing", "pending" or "-" for a PR's `statusCheckRollup`.
+fn rollup(checks: &Value) -> &'static str {
+    let states: Vec<String> = checks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            ["conclusion", "state", "status"]
+                .iter()
+                .filter_map(|k| c[k].as_str())
+                .find(|s| !s.is_empty())
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect();
+    if states.is_empty() {
+        "-"
+    } else if states.iter().any(|s| failed(s)) {
+        "failing"
+    } else if states.iter().any(|s| {
+        !matches!(
+            s.to_uppercase().as_str(),
+            "SUCCESS" | "COMPLETED" | "SKIPPED" | "NEUTRAL"
+        )
+    }) {
+        "pending"
+    } else {
+        "passing"
+    }
+}
+
+pub fn prs(ctx: &Ctx) -> Result<()> {
+    let root = git::repo_root(&std::env::current_dir()?)?;
+    let out = git::gh(
+        &root,
+        &[
+            "pr",
+            "list",
+            "--json",
+            "number,title,headRefName,url,isDraft,statusCheckRollup",
+        ],
+    )?;
+    let list: Value = serde_json::from_str(&out)?;
+    emit(ctx, &json!({"prs": list}), || {
+        let mut s = String::new();
+        for p in list.as_array().into_iter().flatten() {
+            let draft = if p["isDraft"] == true { " (draft)" } else { "" };
+            let _ = writeln!(
+                s,
+                "#{:<5} {:<8} {}{}  [{}]",
+                p["number"],
+                rollup(&p["statusCheckRollup"]),
+                p["title"].as_str().unwrap_or(""),
+                draft,
+                p["headRefName"].as_str().unwrap_or("")
+            );
+        }
+        if s.is_empty() {
+            s.push_str("no open PRs\n");
+        }
+        s
+    })
+}
+
+/// Checks for a PR, falling back to the branch's latest workflow runs when there is no PR.
+fn fetch_checks(root: &std::path::Path, target: Option<&str>) -> Result<Vec<Value>> {
+    let mut args = vec!["pr", "checks"];
+    args.extend(target);
+    args.extend(["--json", "name,state,link"]);
+    let out = git::gh_raw(root, &args)?;
+    if let Ok(Value::Array(v)) = serde_json::from_slice(&out.stdout) {
+        return Ok(v);
+    }
+    let branch = match target {
+        Some(t) if t.chars().all(|c| c.is_ascii_digit()) => bail!(
+            "no checks for PR #{t}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Some(t) => t.to_string(),
+        None => match git::current_branch(root)? {
+            Some(b) => b,
+            None => bail!("HEAD is detached, pass a branch or PR number"),
+        },
+    };
+    let runs = git::gh(
+        root,
+        &[
+            "run",
+            "list",
+            "--branch",
+            &branch,
+            "--limit",
+            "5",
+            "--json",
+            "workflowName,status,conclusion,url",
+        ],
+    )?;
+    let runs: Vec<Value> = serde_json::from_str(&runs)?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(runs
+        .into_iter()
+        .filter(|r| seen.insert(r["workflowName"].as_str().unwrap_or("").to_string()))
+        .map(|r| {
+            let done = r["conclusion"].as_str().filter(|s| !s.is_empty());
+            json!({
+                "name": r["workflowName"],
+                "state": done.unwrap_or_else(|| r["status"].as_str().unwrap_or("")),
+                "link": r["url"],
+            })
+        })
+        .collect())
+}
+
+pub fn ci(ctx: &Ctx, target: Option<String>) -> Result<ExitCode> {
+    let root = git::repo_root(&std::env::current_dir()?)?;
+    git::require_gh()?;
+    let checks = fetch_checks(&root, target.as_deref())?;
+    let ok = !checks
+        .iter()
+        .any(|c| failed(c["state"].as_str().unwrap_or("")));
+    emit(ctx, &json!({"checks": checks, "ok": ok}), || {
+        let mut s = String::new();
+        for c in &checks {
+            let _ = writeln!(
+                s,
+                "{:<10} {}  {}",
+                c["state"].as_str().unwrap_or(""),
+                c["name"].as_str().unwrap_or(""),
+                c["link"].as_str().unwrap_or("")
+            );
+        }
+        if s.is_empty() {
+            s.push_str("no checks\n");
+        }
+        s
+    })?;
+    Ok(ExitCode::from(if ok { 0 } else { 1 }))
+}

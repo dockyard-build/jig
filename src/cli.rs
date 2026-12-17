@@ -8,7 +8,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    clean, clone, config, deploy, doctor, open, perf, plugin, provider, shell, start, trust,
+    branch, clean, clone, config, deploy, doctor, gh, open, perf, plugin, provider, save, shell,
+    start, status, sync, trust,
 };
 
 #[derive(Parser)]
@@ -126,6 +127,36 @@ pub enum Commands {
     /// Check that the tools this project needs are installed at the right versions
     Doctor,
 
+    /// Show the branch, how far it is from upstream, and changes grouped by area
+    Status,
+
+    /// Commit tracked changes (`--all` adds untracked files too)
+    Save(save::Opts),
+
+    /// Rebase the current branch onto the latest base branch
+    Sync(sync::Opts),
+
+    /// Fast-forward the current branch from its upstream
+    Pull,
+
+    /// Create and clean up branches
+    Branch {
+        #[command(subcommand)]
+        action: branch::Action,
+    },
+
+    /// Push the branch and open a pull request (needs `gh`)
+    Pr(gh::PrOpts),
+
+    /// List open pull requests with their check status (needs `gh`)
+    Prs,
+
+    /// Show CI checks for the branch, a PR number or a branch name; exits 1 on failure (needs `gh`)
+    Ci {
+        /// PR number or branch (default: the current branch)
+        target: Option<String>,
+    },
+
     /// A plugin: `jig <name> [args]` runs the `jig-<name>` executable
     #[command(external_subcommand)]
     External(Vec<OsString>),
@@ -159,16 +190,27 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Commands::Provider { action } => provider::run(&ctx, action),
         Commands::Doctor => doctor::run(&ctx),
+        Commands::Ci { target } => gh::ci(&ctx, target),
         command => run_builtin(&ctx, command).map(|()| ExitCode::SUCCESS),
     }
 }
 
 fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
     match command {
-        Commands::External(_) | Commands::Provider { .. } | Commands::Doctor => {
+        Commands::External(_)
+        | Commands::Provider { .. }
+        | Commands::Doctor
+        | Commands::Ci { .. } => {
             unreachable!("handled in run")
         }
         Commands::Plugin { action } => plugin::run(ctx, action),
+        Commands::Status => status::run(ctx),
+        Commands::Save(o) => save::run(ctx, o),
+        Commands::Sync(o) => sync::sync(ctx, o),
+        Commands::Pull => sync::pull(ctx),
+        Commands::Branch { action } => branch::run(ctx, action),
+        Commands::Pr(o) => gh::pr(ctx, o),
+        Commands::Prs => gh::prs(ctx),
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, crate::brand::BIN, &mut std::io::stdout());
