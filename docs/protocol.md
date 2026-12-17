@@ -1,0 +1,201 @@
+# jig provider protocol (version 1)
+
+Providers are pluggable backends for jig's built-in commands: where `jig deploy` deploys to,
+which coding agent `jig agent new` launches, where `jig start` gets templates, and so on.
+This document is the contract for writing one.
+
+There are two forms with the same semantics:
+
+1. **Command templates** in TOML, for wrapping an existing CLI.
+2. **Executables** named `jig-provider-<kind>-<name>` that speak JSON over stdin/stdout, for
+   anything richer. Write them in any language; `jig provider new <kind> <name> --lang
+   sh|node|python|rust` scaffolds a working one.
+
+## Kinds and ops
+
+| kind        | ops jig calls                                   | notes |
+|-------------|-------------------------------------------------|-------|
+| `deploy`    | `deploy`, `status`, `wait`, `logs`, `rollback`  | `wait` and `deploy` may stream progress events. |
+| `agent`     | `launch`, `status`                              | `launch` returns a launch spec (`argv`, `env`, `cwd`, `prompt_file`, `mode`) that jig runs itself; providers never manage processes. `status` is optional. Result shapes are pinned when agents ship. |
+| `template`  | `list`, `create`                                | Provisional until `jig start` templates ship. |
+| `secrets`   | `pull`, `list`                                  | Provisional until `jig env` ships. |
+| `toolchain` | `check`, `install`                              | Provisional until `jig doctor --fix` ships. |
+
+A provider implements the ops it can. Asked for any other op it fails with code
+`unsupported` (template providers do this automatically).
+
+## Resolution
+
+`jig` finds provider `<name>` of `<kind>` in this order; the first match wins:
+
+1. built into jig;
+2. `[providers.<kind>.<name>]` in your global config (`~/.config/jig/config.toml`);
+3. `[providers.<kind>.<name>]` in the project's `jig.toml`, only once you have trusted the
+   project (`jig trust`);
+4. an executable `jig-provider-<kind>-<name>` in `~/.local/share/jig/plugins/bin/` or on `PATH`.
+
+Names are letters, digits, `-` and `_`. `jig provider ls` shows what resolves and from where.
+
+## Command templates
+
+Each key of the table is an op:
+
+```toml
+[providers.deploy.fly]
+# An argv list: each element is exactly one argument after substitution.
+deploy = ["fly", "deploy", "--app", "{{app}}", "{{args}}"]
+# A string is split like a shell would (quotes respected) BEFORE substitution,
+# so a value containing spaces or `;` stays one argument.
+status = "fly status --app {{app}}"
+# Explicit shell: values arrive as environment variables, never pasted into the script.
+logs = { sh = 'fly logs --app "$JIG_VAR_APP" "$@" | tail -n 100' }
+```
+
+- `{{name}}` is replaced by the `name` param (string, number or bool), or by `project_root`
+  / `worktree` from the context. A placeholder with no value is an error naming it.
+- `{{args}}` as a whole element expands to the extra arguments (`params.args`), one argument
+  each. It can't be part of a larger string.
+- `sh` templates get every value as `$JIG_VAR_<NAME>` (upper-cased, non-alphanumerics become
+  `_`) and the extra arguments as `"$@"`. `{{…}}` in an `sh` template is an error.
+- The command runs in the project root with stdin, stdout and stderr inherited (stdout goes
+  to stderr under `--json`). The result is `{"exit_code": <n>}` (`null` if killed by a
+  signal). With `--dry-run` nothing runs and the result is `{"dry_run": true, "argv": […]}`
+  (or `"sh": …`).
+
+Project `jig.toml` templates are commands from a repo you cloned, so they are subject to
+trust; global ones are yours and are not.
+
+## Executable providers
+
+### Describe
+
+`jig-provider-<kind>-<name> --jig-describe` must print one JSON object and exit 0 within 2
+seconds:
+
+```json
+{"kind": "deploy", "name": "fly", "ops": ["deploy", "status"], "protocol": 1}
+```
+
+### Request
+
+For each call jig starts the executable with no arguments, in the project root, and writes one
+line of JSON to its stdin, then closes it
+([schema](../schema/provider-request.schema.json)):
+
+```json
+{
+  "protocol": 1,
+  "kind": "deploy",
+  "op": "status",
+  "params": {"args": ["--verbose"]},
+  "context": {
+    "project_root": "/home/me/src/app",
+    "worktree": null,
+    "json": false,
+    "dry_run": false,
+    "jig_version": "0.1.0"
+  }
+}
+```
+
+Honour `context.dry_run`: report what would happen and change nothing.
+
+### Output
+
+stdout is newline-delimited JSON ([schema](../schema/provider-response.schema.json)).
+Every line except the last is an **event**; the last line is the **response**.
+
+```
+{"event": "progress", "message": "uploading 12 files"}
+{"event": "url", "message": "preview at https://…", "url": "https://…"}
+{"ok": true, "result": {"url": "https://…", "id": "dep_123"}}
+```
+
+- **Events** must be objects with an `event` field. jig prints each event's `message` (or the
+  raw line) to stderr as it arrives; under `--json` it collects them and returns them next to
+  the result instead. A stdout line that isn't an event, before the last, is a protocol error.
+- **Success:** `{"ok": true, "result": <any>}`, exit 0.
+- **Failure:** `{"ok": false, "error": {"message": "…", "code": "…", "hint": "…"}}`, exit
+  non-zero. jig shows your `message` (prefixed with the executable's name), `code`
+  (default `provider_error`) and `hint` to the user as its own error, also under `--json`.
+  Use code `unsupported` for ops you don't implement.
+- **stderr** is passed straight through to the user: use it for logs.
+- Exiting without a valid response line (no output, or a last line that isn't a response)
+  is an error naming the executable and its exit status. So is reporting success with a
+  non-zero exit.
+- jig reads at most 16 MiB of stdout per call; beyond that it stops the provider and fails.
+
+There is no timeout: long-running ops (`deploy wait`) are expected to stream events.
+
+### Example: shell
+
+```sh
+#!/bin/sh
+set -eu
+if [ "${1:-}" = "--jig-describe" ]; then
+  echo '{"kind":"deploy","name":"rsync","ops":["deploy"],"protocol":1}'
+  exit 0
+fi
+request=$(cat)
+op=$(printf '%s' "$request" | jq -r .op)
+if [ "$op" != deploy ]; then
+  echo "{\"ok\":false,\"error\":{\"message\":\"rsync can't $op\",\"code\":\"unsupported\"}}"
+  exit 1
+fi
+echo '{"event":"progress","message":"syncing"}'
+rsync -a --delete dist/ "$(printf '%s' "$request" | jq -r .params.target)" >&2
+echo '{"ok":true,"result":{}}'
+```
+
+### Example: Python
+
+```python
+#!/usr/bin/env python3
+import json, subprocess, sys
+
+def out(doc, code=0):
+    print(json.dumps(doc), flush=True)
+    if code is not None:
+        sys.exit(code)
+
+if sys.argv[1:] == ["--jig-describe"]:
+    out({"kind": "deploy", "name": "rsync", "ops": ["deploy"], "protocol": 1})
+
+req = json.load(sys.stdin)
+if req["op"] != "deploy":
+    out({"ok": False, "error": {"message": f"rsync can't {req['op']}", "code": "unsupported"}}, 1)
+target = req["params"].get("target")
+if not target:
+    out({"ok": False, "error": {"message": "no target", "hint": "pass target in params"}}, 1)
+if req["context"]["dry_run"]:
+    out({"ok": True, "result": {"would_sync_to": target}})
+out({"event": "progress", "message": f"syncing to {target}"}, None)
+subprocess.run(["rsync", "-a", "--delete", "dist/", target], check=True, stdout=sys.stderr)
+out({"ok": True, "result": {"target": target}})
+```
+
+### Trying it
+
+```sh
+jig provider call deploy rsync deploy --params '{"target":"host:/srv/app"}'
+jig --json provider call deploy rsync deploy --dry-run --params '{"target":"x"}'
+```
+
+`jig provider call` prints the result (or, with `--json`, `{"result": …, "events": […]}`).
+
+### Installing
+
+Put the executable on `PATH`, or ship it as a plugin: a directory with a `plugin.toml` whose
+`bin` lists `jig-provider-<kind>-<name>`, installed with `jig plugin install`. The Rust
+skeleton includes one.
+
+## Versioning
+
+The request carries `protocol: 1`. Additive changes (new optional fields, new ops, new kinds,
+new event types) keep `protocol: 1`, so:
+
+- providers must ignore request fields they don't know;
+- jig ignores response and event fields it doesn't know.
+
+Anything that would break an existing provider bumps the protocol number, and jig will keep
+speaking the old version alongside the new one for a deprecation period.

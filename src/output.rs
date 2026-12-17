@@ -1,5 +1,6 @@
 //! The output contract: data on stdout, everything else on stderr, one JSON document under --json.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -42,15 +43,15 @@ pub fn emit<T: Serialize>(ctx: &Ctx, value: &T, human: impl FnOnce() -> String) 
 #[derive(Debug, Clone)]
 pub struct JigError {
     pub message: String,
-    pub code: &'static str,
+    pub code: Cow<'static, str>,
     pub hint: Option<String>,
 }
 
 impl JigError {
-    pub fn new(code: &'static str, message: impl Into<String>) -> JigError {
+    pub fn new(code: impl Into<Cow<'static, str>>, message: impl Into<String>) -> JigError {
         JigError {
             message: message.into(),
-            code,
+            code: code.into(),
             hint: None,
         }
     }

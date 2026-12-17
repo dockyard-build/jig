@@ -1,5 +1,7 @@
-use std::io::ErrorKind;
-use std::process::Command;
+use std::io::{ErrorKind, Read};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -16,6 +18,30 @@ pub fn run_cmd(cmd: &mut Command) -> Result<()> {
         bail!("`{prog}` failed ({status})");
     }
     Ok(())
+}
+
+/// Run `cmd` with stdin and stderr closed and return its stdout, or None if it can't start or
+/// takes longer than `limit` (then it is killed). For quick probes like `--jig-describe`.
+pub fn stdout_within(cmd: &mut Command, limit: Duration) -> Option<String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    let body = rx.recv_timeout(limit);
+    if body.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    body.ok()
 }
 
 /// Parse `500ms`, `10s`, `2m`, `1h` (a bare number means seconds). Used as a clap value_parser.

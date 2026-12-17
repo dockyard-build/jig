@@ -1,10 +1,8 @@
 //! Git-style plugins: executables named `jig-<name>` found in the plugin bin dir or on `$PATH`.
 
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
-use std::sync::mpsc;
+use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -15,6 +13,7 @@ use crate::brand;
 use crate::cli::Cli;
 use crate::output::{Ctx, JigError, hint};
 use crate::paths::{self, Project};
+use crate::util::stdout_within;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Plugin {
@@ -42,7 +41,7 @@ pub fn builtin_names() -> Vec<String> {
     v
 }
 
-fn is_executable(p: &Path) -> bool {
+pub(crate) fn is_executable(p: &Path) -> bool {
     let Ok(md) = p.metadata() else { return false };
     if !md.is_file() {
         return false;
@@ -57,7 +56,7 @@ fn is_executable(p: &Path) -> bool {
     }
 }
 
-fn search_dirs() -> Vec<PathBuf> {
+pub(crate) fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = paths::plugins_dir()
         .into_iter()
         .map(|d| d.join("bin"))
@@ -68,15 +67,15 @@ fn search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// `jig-<name>` files in `dir`, as (name, path), executable or not.
-fn candidates(dir: &Path) -> Vec<(String, PathBuf)> {
+/// `<prefix><name>` files in `dir`, as (name, path), executable or not.
+pub(crate) fn candidates(dir: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return vec![];
     };
     rd.flatten()
         .filter_map(|e| {
             let file = e.file_name().to_string_lossy().into_owned();
-            let name = file.strip_prefix(brand::PLUGIN_PREFIX)?;
+            let name = file.strip_prefix(prefix)?;
             let name = name.strip_suffix(".exe").unwrap_or(name);
             (!name.is_empty()).then(|| (name.to_string(), e.path()))
         })
@@ -91,7 +90,7 @@ pub fn discover() -> Vec<Plugin> {
         .unwrap_or("provider-");
     let mut found: Vec<Plugin> = vec![];
     for dir in search_dirs() {
-        for (name, path) in candidates(&dir) {
+        for (name, path) in candidates(&dir, brand::PLUGIN_PREFIX) {
             if name.starts_with(provider)
                 || builtins.contains(&name)
                 || found.iter().any(|p| p.name == name)
@@ -114,31 +113,11 @@ pub fn discover() -> Vec<Plugin> {
 
 /// Ask the plugin to describe itself (`--jig-describe`, 2s limit). Failures are ignored.
 pub fn describe(p: &mut Plugin) {
-    let Ok(mut child) = Command::new(&p.path)
-        .arg("--jig-describe")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return;
-    };
-    let mut out = child.stdout.take().expect("piped");
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        let _ = tx.send(s);
-    });
-    let body = rx.recv_timeout(Duration::from_secs(2));
-    if body.is_err() {
-        let _ = child.kill();
-    }
-    let _ = child.wait();
-    if let Ok(d) = body
-        .map_err(|_| ())
-        .and_then(|b| serde_json::from_str::<Described>(&b).map_err(|_| ()))
-    {
+    let body = stdout_within(
+        Command::new(&p.path).arg("--jig-describe"),
+        Duration::from_secs(2),
+    );
+    if let Some(d) = body.and_then(|b| serde_json::from_str::<Described>(&b).ok()) {
         p.about = d.about;
         p.version = d.version;
         p.protocol = d.protocol;
@@ -200,7 +179,7 @@ pub fn suggest(name: &str) -> Option<String> {
 }
 
 /// Whether a git checkout at `root` is a linked worktree (its `.git` is not the common dir).
-fn linked_worktree(project: &Project) -> Option<&Path> {
+pub(crate) fn linked_worktree(project: &Project) -> Option<&Path> {
     let (g, c) = (project.git_root.as_deref()?, project.common_dir.as_deref()?);
     (g.join(".git").canonicalize().ok()? != c).then_some(g)
 }

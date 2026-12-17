@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "provider-request.schema.json",
+  "title": "jig provider request (protocol 1)",
+  "description": "The one JSON line jig writes to a provider's stdin. Providers must ignore fields they don't know.",
+  "type": "object",
+  "required": ["protocol", "kind", "op", "params", "context"],
+  "properties": {
+    "protocol": { "const": 1 },
+    "kind": { "enum": ["deploy", "agent", "template", "secrets", "toolchain"] },
+    "op": { "type": "string", "minLength": 1 },
+    "params": {
+      "description": "Op-specific arguments. `args` (if present) is the list of extra arguments the user passed.",
+      "type": "object",
+      "properties": {
+        "args": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "context": {
+      "type": "object",
+      "required": ["project_root", "worktree", "json", "dry_run", "jig_version"],
+      "properties": {
+        "project_root": { "type": "string", "description": "Absolute path of the project; also the provider's working directory." },
+        "worktree": { "type": ["string", "null"], "description": "The linked git worktree jig runs in, or null." },
+        "json": { "type": "boolean", "description": "The user asked for --json; jig collects events instead of printing them." },
+        "dry_run": { "type": "boolean", "description": "Report what would happen; change nothing." },
+        "jig_version": { "type": "string" }
+      }
+    }
+  }
+}

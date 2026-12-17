@@ -1,0 +1,278 @@
+//! Simple providers: a TOML table mapping each op to a command template.
+//!
+//! - `op = ["prog", "--flag", "{{var}}", "{{args}}"]`: an argv list; each element is one
+//!   argument after substitution, and a whole-element `{{args}}` expands to `params.args`.
+//! - `op = "prog --flag {{var}}"`: shorthand, split like a shell would (shlex) *before*
+//!   substitution, so values can never add arguments.
+//! - `op = { sh = "…" }`: run by `sh -c`; values arrive as `$JIG_VAR_<NAME>` and `params.args`
+//!   as `"$@"`, never interpolated into the script.
+
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::process::{Command, Stdio};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde_json::{Value, json};
+
+use super::{Kind, Provider, Request, unsupported};
+use crate::brand;
+use crate::output::JigError;
+
+pub struct Template {
+    kind: Kind,
+    name: String,
+    ops: toml::Table,
+}
+
+impl Template {
+    pub fn new(kind: Kind, name: &str, ops: toml::Table) -> Template {
+        Template {
+            kind,
+            name: name.into(),
+            ops,
+        }
+    }
+}
+
+const ARGS: &str = "args";
+
+fn var_error(msg: String) -> anyhow::Error {
+    JigError::new("template_var", msg).into()
+}
+
+/// Template variables: scalar `params`, plus `project_root` and `worktree` from the context.
+fn vars(req: &Request) -> Result<BTreeMap<String, Value>> {
+    let mut v = BTreeMap::new();
+    v.insert(
+        "project_root".into(),
+        json!(req.context.project_root.to_string_lossy()),
+    );
+    if let Some(w) = &req.context.worktree {
+        v.insert("worktree".into(), json!(w.to_string_lossy()));
+    }
+    match &req.params {
+        Value::Null => {}
+        Value::Object(m) => v.extend(m.iter().map(|(k, x)| (k.clone(), x.clone()))),
+        _ => bail!("params must be a JSON object"),
+    }
+    v.remove(ARGS);
+    Ok(v)
+}
+
+fn scalar(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// `params.args` as strings (empty when absent).
+fn args(req: &Request) -> Result<Vec<String>> {
+    match req.params.get(ARGS) {
+        None | Some(Value::Null) => Ok(vec![]),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|x| scalar(x).ok_or_else(|| anyhow!("params.args must hold strings or numbers")))
+            .collect(),
+        Some(_) => bail!("params.args must be an array"),
+    }
+}
+
+/// The placeholder name if `s` is exactly one `{{name}}`.
+fn whole(s: &str) -> Option<&str> {
+    let inner = s.strip_prefix("{{")?.strip_suffix("}}")?;
+    (!inner.contains("{{") && !inner.contains("}}")).then(|| inner.trim())
+}
+
+/// Replace every `{{name}}` in `s`; a placeholder with no value is an error naming it.
+fn substitute(s: &str, vars: &BTreeMap<String, Value>) -> Result<String> {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let end = after
+            .find("}}")
+            .ok_or_else(|| var_error(format!("unclosed `{{{{` in `{s}`")))?;
+        let name = after[..end].trim();
+        if name == ARGS {
+            return Err(var_error(format!(
+                "`{{{{args}}}}` must be a whole argument on its own, not part of `{s}`"
+            )));
+        }
+        let v = vars.get(name).ok_or_else(|| {
+            var_error(format!(
+                "template uses `{{{{{name}}}}}` but no `{name}` param was given"
+            ))
+        })?;
+        let v = scalar(v).ok_or_else(|| {
+            var_error(format!(
+                "param `{name}` must be a string, number or bool to use in a template"
+            ))
+        })?;
+        out.push_str(&v);
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn expand(parts: &[String], req: &Request) -> Result<Vec<String>> {
+    let vars = vars(req)?;
+    let mut argv = vec![];
+    for p in parts {
+        if whole(p) == Some(ARGS) {
+            argv.extend(args(req)?);
+        } else {
+            argv.push(substitute(p, &vars)?);
+        }
+    }
+    Ok(argv)
+}
+
+fn env_name(var: &str) -> String {
+    let up: String = var
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{}VAR_{up}", brand::ENV_PREFIX)
+}
+
+impl Template {
+    fn what(&self, op: &str) -> String {
+        format!("{} provider `{}` op `{op}`", self.kind, self.name)
+    }
+
+    fn run(&self, mut cmd: Command, req: &Request) -> Result<Value> {
+        cmd.current_dir(&req.context.project_root);
+        if req.context.json {
+            // Keep stdout for jig's one JSON document.
+            cmd.stdout(Stdio::from(std::io::stderr()));
+        }
+        let prog = cmd.get_program().to_string_lossy().into_owned();
+        let status = cmd.status().map_err(|e| match e.kind() {
+            ErrorKind::NotFound => anyhow!(
+                "`{prog}` not found (used by {}), install it and make sure it is on your PATH",
+                self.what(&req.op)
+            ),
+            _ => anyhow::Error::new(e).context(format!("failed to run `{prog}`")),
+        })?;
+        Ok(json!({ "exit_code": status.code() }))
+    }
+
+    fn run_argv(&self, argv: Vec<String>, req: &Request) -> Result<Value> {
+        let Some((prog, rest)) = argv.split_first() else {
+            bail!("{} is an empty command", self.what(&req.op));
+        };
+        if req.context.dry_run {
+            eprintln!(
+                "would run: {}",
+                shlex::try_join(argv.iter().map(String::as_str)).unwrap_or_default()
+            );
+            return Ok(json!({ "dry_run": true, "argv": argv }));
+        }
+        let mut cmd = Command::new(prog);
+        cmd.args(rest);
+        self.run(cmd, req)
+    }
+
+    fn run_sh(&self, script: &str, req: &Request) -> Result<Value> {
+        if script.contains("{{") {
+            bail!(
+                "{}: `sh` templates read values from ${}VAR_<NAME>, not `{{{{…}}}}`",
+                self.what(&req.op),
+                brand::ENV_PREFIX
+            );
+        }
+        if req.context.dry_run {
+            eprintln!(
+                "would run: sh -c {}",
+                shlex::try_quote(script).unwrap_or_default()
+            );
+            return Ok(json!({ "dry_run": true, "sh": script }));
+        }
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(script).arg("sh").args(args(req)?);
+        for (k, v) in vars(req)? {
+            if let Some(v) = scalar(&v) {
+                cmd.env(env_name(&k), v);
+            }
+        }
+        self.run(cmd, req)
+    }
+}
+
+impl Provider for Template {
+    fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn ops(&self) -> Vec<String> {
+        self.ops.keys().cloned().collect()
+    }
+
+    fn call(&self, req: &Request) -> Result<Value> {
+        let spec = self
+            .ops
+            .get(&req.op)
+            .ok_or_else(|| unsupported(self.kind, &self.name, &req.op))?;
+        let bad = || {
+            anyhow!(
+                "{} must be a string, an array of strings or {{ sh = \"…\" }}",
+                self.what(&req.op)
+            )
+        };
+        match spec {
+            toml::Value::String(s) => {
+                let parts = shlex::split(s).with_context(|| {
+                    format!("{}: unbalanced quotes in `{s}`", self.what(&req.op))
+                })?;
+                self.run_argv(expand(&parts, req)?, req)
+            }
+            toml::Value::Array(a) => {
+                let parts: Vec<String> = a
+                    .iter()
+                    .map(|v| v.as_str().map(String::from))
+                    .collect::<Option<_>>()
+                    .ok_or_else(bad)?;
+                self.run_argv(expand(&parts, req)?, req)
+            }
+            toml::Value::Table(t) => match (t.get("sh").and_then(|v| v.as_str()), t.len()) {
+                (Some(script), 1) => self.run_sh(script, req),
+                _ => Err(bad()),
+            },
+            _ => Err(bad()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substitutes_and_names_missing_vars() {
+        let vars: BTreeMap<String, Value> =
+            [("a".into(), json!("x y")), ("n".into(), json!(3))].into();
+        assert_eq!(substitute("--a={{a}}/{{ n }}", &vars).unwrap(), "--a=x y/3");
+        let e = substitute("{{nope}}", &vars).unwrap_err().to_string();
+        assert!(e.contains("`nope`"), "{e}");
+        assert!(substitute("{{a", &vars).is_err());
+        assert!(substitute("x{{args}}", &vars).is_err());
+        assert_eq!(whole("{{ args }}"), Some("args"));
+        assert_eq!(whole("{{a}}{{b}}"), None);
+        assert_eq!(env_name("api-key"), "JIG_VAR_API_KEY");
+    }
+}

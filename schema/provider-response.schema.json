@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "provider-response.schema.json",
+  "title": "jig provider output line (protocol 1)",
+  "description": "Each stdout line a provider writes. Every line but the last must be an event; the last must be a success or failure response. jig ignores fields it doesn't know.",
+  "oneOf": [
+    { "$ref": "#/$defs/success" },
+    { "$ref": "#/$defs/failure" },
+    { "$ref": "#/$defs/event" }
+  ],
+  "$defs": {
+    "success": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": {
+        "ok": { "const": true },
+        "result": { "description": "Op-specific result; null when omitted." }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "required": ["ok", "error"],
+      "properties": {
+        "ok": { "const": false },
+        "error": {
+          "type": "object",
+          "required": ["message"],
+          "properties": {
+            "message": { "type": "string" },
+            "code": { "type": "string", "description": "Stable machine-readable code, e.g. `unsupported`. Defaults to `provider_error`." },
+            "hint": { "type": "string", "description": "What the user can do about it." }
+          }
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["event"],
+      "properties": {
+        "event": { "type": "string", "description": "Event type, e.g. `progress`, `log`, `url`." },
+        "message": { "type": "string", "description": "Shown to the user on stderr; without it jig prints the raw line." }
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Test provider: answers --jig-describe and echoes the request back as its result.
+if [ "$1" = "--jig-describe" ]; then
+  echo '{"kind":"deploy","name":"echo","ops":["deploy","status"],"protocol":1}'
+  exit 0
+fi
+request=$(cat)
+printf '{"ok":true,"result":%s}\n' "$request"

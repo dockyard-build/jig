@@ -9,7 +9,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    clean, config, deploy, open, page_perf, plugin, setup, shell, start, test_perf, trust,
+    clean, config, deploy, open, page_perf, plugin, provider, setup, shell, start, test_perf, trust,
 };
 
 #[derive(Parser)]
@@ -114,6 +114,12 @@ pub enum Commands {
         action: plugin::Action,
     },
 
+    /// List, scaffold and call providers (pluggable backends for deploy, agents and more)
+    Provider {
+        #[command(subcommand)]
+        action: provider::Action,
+    },
+
     /// Review and approve the commands this project's jig.toml defines
     Trust(trust::Opts),
 
@@ -190,6 +196,7 @@ fn run_builtin(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
         Commands::External(_) => unreachable!("handled in run"),
         Commands::Plugin { action } => plugin::run(ctx, action),
+        Commands::Provider { action } => provider::run(ctx, action),
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, crate::brand::BIN, &mut std::io::stdout());
