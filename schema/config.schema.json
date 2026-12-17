@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "jig config",
+  "description": "Settings for jig. Global file: ~/.config/jig/config.toml ($JIG_CONFIG). A project jig.toml overrides global values, except keys that name a program (editor, *.cmd), which are read from the global file only. Environment variables JIG_<KEY> (dots as underscores) override both.",
+  "type": "object",
+  "properties": {
+    "editor": {
+      "type": "string",
+      "description": "Command used by `jig open` and `jig config edit`. Global file only."
+    },
+    "deploy": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": ["vercel", "netlify"],
+          "description": "Deploy provider for `jig deploy`."
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "properties": {
+        "default": { "type": "string", "description": "Agent used by default." }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "cmd": { "type": "string", "description": "Command to run the agent. Global file only." }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}
