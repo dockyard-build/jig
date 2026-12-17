@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use super::human_bytes;
+use crate::output::Ctx;
 
 /// Artifact directories looked for at the top level of the current directory.
 const ARTIFACT_DIRS: &[&str] = &[
@@ -21,7 +22,7 @@ const ARTIFACT_DIRS: &[&str] = &[
 /// Directories never descended into when hunting for .DS_Store files.
 const SKIP_DIRS: &[&str] = &["node_modules", ".git"];
 
-pub fn run(dry_run: bool, yes: bool) -> Result<()> {
+pub fn run(ctx: &Ctx, dry_run: bool) -> Result<()> {
     let found = find(Path::new("."))?;
     if found.is_empty() {
         eprintln!("Nothing to clean");
@@ -42,7 +43,7 @@ pub fn run(dry_run: bool, yes: bool) -> Result<()> {
         return Ok(());
     }
 
-    if !yes {
+    if !ctx.yes {
         if !std::io::stdin().is_terminal() {
             bail!("refusing to delete without confirmation; pass --yes");
         }

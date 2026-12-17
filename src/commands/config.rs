@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::output::{Ctx, ThunkError, emit};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
 use toml::{Table, Value};
@@ -32,12 +33,17 @@ pub enum Action {
     Path,
 }
 
-pub fn run(action: Action) -> Result<()> {
+pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
     let path = global_path()?;
     match action {
         Action::Get { key } => {
-            let value = get(&key)?.ok_or_else(|| anyhow!("`{key}` is not set"))?;
-            println!("{value}");
+            let value = get(&key)?
+                .ok_or_else(|| ThunkError::new("not_found", format!("`{key}` is not set")))?;
+            emit(
+                ctx,
+                &serde_json::json!({ "key": key, "value": value }),
+                || format!("{value}\n"),
+            )?;
         }
         Action::Set { key, value } => {
             let mut table = load(&path)?;

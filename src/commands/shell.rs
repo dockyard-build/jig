@@ -7,6 +7,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 
+use crate::output::Ctx;
+
 #[derive(Clone, Copy, ValueEnum)]
 pub enum InitShell {
     Zsh,
@@ -41,7 +43,7 @@ const FISH: &str = r#"function thunk
 end
 "#;
 
-pub fn init(shell: InitShell) -> Result<()> {
+pub fn init(_ctx: &Ctx, shell: InitShell) -> Result<()> {
     print!(
         "{}",
         match shell {
@@ -68,7 +70,7 @@ pub fn cd_into(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn mkcd(dir: &Path) -> Result<()> {
+pub fn mkcd(_ctx: &Ctx, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     cd_into(dir)
 }

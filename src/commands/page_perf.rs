@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{human_bytes, with_scheme, write_report};
+use crate::output::{Ctx, emit};
 
 /// Runs in the page after navigation: waits for `load`, gives buffered observers a moment, then
 /// returns navigation timing, LCP, CLS and the resource list as a JSON string.
@@ -94,7 +95,7 @@ struct Report {
     resources: Vec<ResourceEntry>,
 }
 
-pub fn run(url: &str, chrome: Option<PathBuf>, json: bool, save: Option<PathBuf>) -> Result<()> {
+pub fn run(ctx: &Ctx, url: &str, chrome: Option<PathBuf>, save: Option<PathBuf>) -> Result<()> {
     let url = with_scheme(url);
     eprintln!("Loading {url} in headless Chrome...");
 
@@ -119,11 +120,7 @@ pub fn run(url: &str, chrome: Option<PathBuf>, json: bool, save: Option<PathBuf>
 
     let report = build(raw);
     let text = render(&report);
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        print!("{text}");
-    }
+    emit(ctx, &report, || text.clone())?;
     if let Some(path) = save {
         write_report(&path, &text, &report)?;
     }

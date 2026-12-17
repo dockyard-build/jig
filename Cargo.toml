@@ -2,6 +2,10 @@
 name = "thunk"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "Run your dev life from the terminal"
+license = "MIT"
+repository = "https://github.com/sneddonisaac/thunk"
 
 [dependencies]
 anyhow = "1"
@@ -16,3 +20,11 @@ serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal"] }
 toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+insta = { version = "1", features = ["json"] }
+predicates = "3"
+tempfile = "3"

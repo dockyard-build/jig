@@ -1,0 +1,96 @@
+//! The output contract: data on stdout, everything else on stderr, one JSON document under --json.
+
+use std::fmt;
+use std::io::IsTerminal;
+use std::process::ExitCode;
+
+use anyhow::Result;
+use serde::Serialize;
+
+#[derive(Debug, Clone)]
+pub struct Ctx {
+    pub json: bool,
+    pub yes: bool,
+    pub verbose: u8,
+    pub color: bool,
+    pub interactive: bool,
+}
+
+impl Ctx {
+    pub fn from_globals(json: bool, yes: bool, verbose: u8) -> Ctx {
+        Ctx {
+            json,
+            yes,
+            verbose,
+            color: std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+            interactive: std::io::stdin().is_terminal() && !json,
+        }
+    }
+}
+
+/// Print `value` as pretty JSON when `ctx.json`, else the human rendering, on stdout.
+pub fn emit<T: Serialize>(ctx: &Ctx, value: &T, human: impl FnOnce() -> String) -> Result<()> {
+    if ctx.json {
+        println!("{}", serde_json::to_string_pretty(value)?);
+    } else {
+        print!("{}", human());
+    }
+    Ok(())
+}
+
+/// An error with a stable machine-readable code and an optional hint for the user.
+#[derive(Debug, Clone)]
+pub struct ThunkError {
+    pub message: String,
+    pub code: &'static str,
+    pub hint: Option<String>,
+}
+
+impl ThunkError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> ThunkError {
+        ThunkError {
+            message: message.into(),
+            code,
+            hint: None,
+        }
+    }
+}
+
+impl fmt::Display for ThunkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ThunkError {}
+
+/// Attach a hint to any error (keeping its code if it already is a `ThunkError`).
+pub fn hint(err: anyhow::Error, hint: impl Into<String>) -> anyhow::Error {
+    let mut e = to_thunk_error(&err);
+    e.hint = Some(hint.into());
+    e.into()
+}
+
+fn to_thunk_error(err: &anyhow::Error) -> ThunkError {
+    match err.downcast_ref::<ThunkError>() {
+        Some(e) => e.clone(),
+        None => ThunkError::new("error", format!("{err:#}")),
+    }
+}
+
+/// Report a failure: a JSON error document on stdout under --json, else `error:`/`hint:` on stderr.
+pub fn report_error(ctx: &Ctx, err: &anyhow::Error) -> ExitCode {
+    let e = to_thunk_error(err);
+    if ctx.json {
+        let doc = serde_json::json!({
+            "error": { "message": e.message, "code": e.code, "hint": e.hint }
+        });
+        println!("{doc:#}");
+    } else {
+        eprintln!("error: {}", e.message);
+        if let Some(h) = &e.hint {
+            eprintln!("hint: {h}");
+        }
+    }
+    ExitCode::from(1)
+}

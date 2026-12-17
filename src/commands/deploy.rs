@@ -3,8 +3,9 @@ use std::process::Command;
 use anyhow::{Result, bail};
 
 use super::{config, run_cmd};
+use crate::output::Ctx;
 
-pub fn run(provider: Option<String>, prod: bool, args: &[String]) -> Result<()> {
+pub fn run(_ctx: &Ctx, provider: Option<String>, prod: bool, args: &[String]) -> Result<()> {
     let provider = match provider {
         Some(p) => p,
         None => config::get("deploy.provider")?.unwrap_or_else(|| "vercel".into()),

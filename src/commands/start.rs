@@ -4,8 +4,9 @@ use std::process::Command;
 use anyhow::{Result, bail};
 
 use super::{run_cmd, shell};
+use crate::output::Ctx;
 
-pub fn run(repo: &str, no_install: bool) -> Result<()> {
+pub fn run(_ctx: &Ctx, repo: &str, no_install: bool) -> Result<()> {
     let name = repo_dir_name(repo)?;
     if Path::new(&name).exists() {
         bail!("`{name}` already exists here");

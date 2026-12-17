@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 
 use super::{run_cmd, shell};
+use crate::output::Ctx;
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Stack {
@@ -16,7 +17,7 @@ pub enum Stack {
     RustLib,
 }
 
-pub fn run(stack: Stack, dir: &Path, force: bool) -> Result<()> {
+pub fn run(_ctx: &Ctx, stack: Stack, dir: &Path, force: bool) -> Result<()> {
     if dir.exists() {
         let mut entries =
             std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;

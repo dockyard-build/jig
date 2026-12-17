@@ -15,6 +15,7 @@ use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph};
 use serde::Serialize;
 
 use super::{human_bytes, with_scheme, write_report};
+use crate::output::{Ctx, emit};
 
 pub struct Options {
     pub url: String,
@@ -22,7 +23,6 @@ pub struct Options {
     pub connections: u32,
     pub timeout: Duration,
     pub live: bool,
-    pub json: bool,
     pub output: Option<PathBuf>,
 }
 
@@ -76,7 +76,7 @@ struct Latency {
     max: f64,
 }
 
-pub fn run(opts: Options) -> Result<()> {
+pub fn run(ctx: &Ctx, opts: Options) -> Result<()> {
     let url = with_scheme(&opts.url);
     reqwest::Url::parse(&url).with_context(|| format!("invalid URL `{url}`"))?;
     let client = reqwest::Client::builder()
@@ -125,11 +125,7 @@ pub fn run(opts: Options) -> Result<()> {
     let stats = stats.lock().unwrap();
     let summary = summarize(&url, &opts, &stats, elapsed);
     let text = render(&summary);
-    if opts.json {
-        println!("{}", serde_json::to_string_pretty(&summary)?);
-    } else {
-        print!("{text}");
-    }
+    emit(ctx, &summary, || text.clone())?;
     if let Some(path) = &opts.output {
         write_report(path, &text, &summary)?;
     }
