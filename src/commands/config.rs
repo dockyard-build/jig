@@ -69,17 +69,18 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
     let project = paths::project(&std::env::current_dir()?)?;
     match action {
         Action::Schema => print!("{}", config::SCHEMA),
-        Action::Path { scope } => match scope.scope() {
-            Scope::Global => println!("{}", paths::config_file()?.display()),
-            Scope::Project => println!(
-                "{}",
-                project
+        Action::Path { scope } => {
+            let path = match scope.scope() {
+                Scope::Global => paths::config_file()?,
+                Scope::Project => project
                     .config
                     .clone()
-                    .unwrap_or_else(|| project.root.join(brand::PROJECT_FILE))
-                    .display()
-            ),
-        },
+                    .unwrap_or_else(|| project.root.join(brand::PROJECT_FILE)),
+            };
+            emit(ctx, &serde_json::json!({ "path": path }), || {
+                format!("{}\n", path.display())
+            })?;
+        }
         Action::Get { key } => {
             let cfg = Config::load(&project)?;
             let (value, source) = cfg
@@ -91,10 +92,27 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 || format!("{}\n", display(&value)),
             )?;
         }
-        Action::Set { key, value, scope } => config::set(scope.scope(), &project, &key, &value)?,
+        Action::Set { key, value, scope } => {
+            config::set(scope.scope(), &project, &key, &value)?;
+            if ctx.json {
+                let scope = if scope.project { "project" } else { "global" };
+                emit(
+                    ctx,
+                    &serde_json::json!({ "key": key, "value": value, "scope": scope }),
+                    String::new,
+                )?;
+            }
+        }
         Action::Unset { key, scope } => {
             if !config::unset(scope.scope(), &project, &key)? {
                 bail!("`{key}` is not set");
+            }
+            if ctx.json {
+                emit(
+                    ctx,
+                    &serde_json::json!({ "key": key, "removed": true }),
+                    String::new,
+                )?;
             }
         }
         Action::List => {

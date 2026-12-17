@@ -122,19 +122,7 @@ fn render(v: &Value) -> String {
 impl Config {
     pub fn load(project: &Project) -> Result<Config> {
         let global = paths::config_file()?;
-        if !global.exists()
-            && let Some(old) = paths::legacy_config_file().filter(|p| p.is_file())
-        {
-            if let Some(dir) = global.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            std::fs::copy(&old, &global).with_context(|| format!("copying {}", old.display()))?;
-            eprintln!(
-                "moved config from {} to {}",
-                old.display(),
-                global.display()
-            );
-        }
+        migrate_legacy(&global)?;
         Config::from_parts(global, project.config.clone(), env_snapshot())
     }
 
@@ -239,9 +227,31 @@ impl IntoValue for toml_edit::Value {
     }
 }
 
+/// If the global file is missing and a pre-rename config exists, copy it over.
+fn migrate_legacy(global: &Path) -> Result<()> {
+    if !global.exists()
+        && let Some(old) = paths::legacy_config_file().filter(|p| p.is_file())
+    {
+        if let Some(dir) = global.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::copy(&old, global).with_context(|| format!("copying {}", old.display()))?;
+        eprintln!(
+            "moved config from {} to {}",
+            old.display(),
+            global.display()
+        );
+    }
+    Ok(())
+}
+
 fn scope_path(scope: Scope, project: &Project) -> Result<PathBuf> {
     Ok(match scope {
-        Scope::Global => paths::config_file()?,
+        Scope::Global => {
+            let p = paths::config_file()?;
+            migrate_legacy(&p)?;
+            p
+        }
         Scope::Project => project
             .config
             .clone()
@@ -284,12 +294,14 @@ pub fn set(scope: Scope, project: &Project, key: &str, value: &str) -> Result<()
     let (last, parents) = parts.split_last().expect("at least one part");
     let path = scope_path(scope, project)?;
     let mut doc = load_doc(&path)?;
-    let mut cur = doc.as_table_mut();
+    let mut cur: &mut dyn toml_edit::TableLike = doc.as_table_mut();
     for part in parents {
+        if cur.get(part).is_none() {
+            cur.insert(part, toml_edit::table());
+        }
         cur = cur
-            .entry(part)
-            .or_insert_with(toml_edit::table)
-            .as_table_mut()
+            .get_mut(part)
+            .and_then(|i| i.as_table_like_mut())
             .ok_or_else(|| anyhow!("`{part}` is a value, not a table"))?;
     }
     cur.insert(last, toml_edit::Item::Value(parse_literal(value)));
@@ -298,11 +310,11 @@ pub fn set(scope: Scope, project: &Project, key: &str, value: &str) -> Result<()
 
 /// Remove `key` from the chosen file, dropping parent tables left empty. Returns whether it existed.
 pub fn unset(scope: Scope, project: &Project, key: &str) -> Result<bool> {
-    fn go(t: &mut toml_edit::Table, parts: &[&str]) -> bool {
+    fn go(t: &mut dyn toml_edit::TableLike, parts: &[&str]) -> bool {
         match parts {
             [last] => t.remove(last).is_some(),
             [first, rest @ ..] => {
-                let Some(child) = t.get_mut(first).and_then(|i| i.as_table_mut()) else {
+                let Some(child) = t.get_mut(first).and_then(|i| i.as_table_like_mut()) else {
                     return false;
                 };
                 let removed = go(child, rest);

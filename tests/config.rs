@@ -241,3 +241,60 @@ fn schema_and_path_and_edit() {
     );
     assert!(e.global().is_file());
 }
+
+#[test]
+fn set_migrates_legacy_first() {
+    let e = Env::new();
+    let legacy = e.dir.path().join("legacy.toml");
+    std::fs::write(&legacy, "old = \"keep\"\n").unwrap();
+    let o = e.jig_env(
+        &["config", "set", "editor", "zed"],
+        &[("JIG_LEGACY_CONFIG", legacy.to_str().unwrap())],
+    );
+    assert!(o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("moved config from"));
+    let text = std::fs::read_to_string(e.global()).unwrap();
+    assert!(
+        text.contains("old = \"keep\"") && text.contains("editor = \"zed\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn json_for_path_set_unset() {
+    let e = Env::new();
+    let v = json(&e.jig(&["--json", "config", "path"]));
+    assert_eq!(v["path"], e.global().to_str().unwrap());
+    let v = json(&e.jig(&["--json", "config", "set", "a.b", "1"]));
+    assert_eq!(
+        (v["key"].as_str(), v["scope"].as_str()),
+        (Some("a.b"), Some("global"))
+    );
+    let v = json(&e.jig(&["--json", "config", "unset", "a.b"]));
+    assert_eq!(v["removed"], true);
+}
+
+#[test]
+fn inline_tables_are_editable() {
+    let e = Env::new();
+    std::fs::write(e.global(), "deploy = { provider = \"vercel\" }\n").unwrap();
+    assert!(
+        e.jig(&["config", "set", "deploy.provider", "netlify"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        stdout(&e.jig(&["config", "get", "deploy.provider"])),
+        "netlify\n"
+    );
+    assert!(
+        e.jig(&["config", "unset", "deploy.provider"])
+            .status
+            .success()
+    );
+    assert!(
+        !e.jig(&["config", "get", "deploy.provider"])
+            .status
+            .success()
+    );
+}
