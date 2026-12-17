@@ -12,8 +12,11 @@ A powerful terminal toolkit for developers to streamline their workflow. Jig pro
 ## Installation
 
 ```bash
-cargo install --path .   # or: make install
+cargo install --git https://github.com/sneddonisaac/thunk jig-cli   # installs the `jig` binary
+# or from a checkout: cargo install --path .   (make install)
 ```
+
+A Homebrew formula will follow.
 
 Then add the shell integration so `mkcd`, `clone` and `start` can cd into the new directory:
 
@@ -60,6 +63,50 @@ Global settings live in `<config dir>/jig/config.toml` (`~/Library/Application S
 |-----|---------|
 | `editor` | `open` (global config only; a project `jig.toml` cannot set it) |
 | `deploy.provider` | `deploy` (a built-in, global, trusted-project or installed provider; anything else is rejected) |
+
+Layers, highest first: environment, project `jig.toml`, global config. `jig config list` shows which layer each value comes from; `jig config schema` prints the JSON schema.
+
+## Trust
+
+A `jig.toml` from a cloned repo can define commands (`run`, `check`, `build`, `test`, `worktree`, `hooks`, `providers`). jig never runs them until you approve:
+
+```bash
+jig trust --show     # list the commands and the trust state
+jig trust            # review and approve
+jig trust --revoke   # forget trust for this project
+```
+
+Trust is tied to the file contents, so a changed `jig.toml` has to be approved again. Global config is yours and always trusted.
+
+## Plugins
+
+Any executable named `jig-<name>` on `PATH` (or installed by jig) runs as `jig <name>`.
+
+```bash
+jig plugin install gh:owner/repo   # git URL, gh:owner/repo or a local directory
+jig plugin ls
+jig plugin update [name]
+jig plugin rm <name>
+```
+
+## Providers
+
+Providers are pluggable backends for built-in commands (`deploy` today). Wrap an existing CLI with a TOML template:
+
+```toml
+# global config, or a trusted project jig.toml
+[providers.deploy.fly]
+deploy = ["fly", "deploy", "--app", "{{app}}", "{{args}}"]
+status = "fly status --app {{app}}"
+```
+
+Or write an executable `jig-provider-<kind>-<name>` that speaks JSON over stdin/stdout. `jig provider new <kind> <name> --lang sh|node|python|rust` scaffolds one, `jig provider ls` shows what resolves, `jig provider call` runs a single op. The contract is in [docs/protocol.md](docs/protocol.md).
+
+## Output contract
+
+- `--json` prints one machine-readable JSON document on stdout, errors included; human text goes to stderr.
+- Exit codes: `0` success, `1` failure (including `doctor` checks that fail), `2` usage error.
+- `-y/--yes` skips prompts; `-v`/`-vv` adds logging on stderr.
 
 ## Development
 
