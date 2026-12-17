@@ -162,10 +162,19 @@ fn free(ctx: &Ctx, project: &paths::Project, port: u32, dry_run: bool) -> Result
             anyhow::bail!("cancelled");
         }
     }
+    let (mut killed, mut released) = (vec![], vec![]);
     for l in &found {
-        ports::kill(l)?;
+        match ports::kill(l)? {
+            ports::Freed::Stopped => killed.push(l.pid),
+            ports::Freed::Released => {
+                eprintln!("pid {} released port {port} but is still running", l.pid);
+                released.push(l.pid);
+            }
+        }
     }
-    emit(ctx, &json!({ "killed": pids }), || {
-        format!("stopped {} process(es)\n", pids.len())
-    })
+    emit(
+        ctx,
+        &json!({ "killed": killed, "released": released }),
+        || format!("freed port {port}\n"),
+    )
 }

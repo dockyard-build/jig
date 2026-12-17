@@ -375,47 +375,57 @@ fn holds(l: &Listener) -> bool {
     })
 }
 
+/// How `kill` freed the port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freed {
+    /// The process exited (or was already gone).
+    Stopped,
+    /// The process still runs but no longer holds the port.
+    Released,
+}
+
 /// SIGTERM the listener's pid (only that process), wait up to 3s, then SIGKILL. The pid is only
 /// signalled while it still holds the port under the same name; fails if it's still alive after.
-pub fn kill(l: &Listener) -> Result<()> {
+pub fn kill(l: &Listener) -> Result<Freed> {
     let pid = l.pid;
     check_killable(pid)?;
     if !holds(l) {
-        return Ok(()); // already gone, or the pid now belongs to something else
+        return Ok(Freed::Stopped); // already gone, or the pid now belongs to something else
     }
     match send("-TERM", pid)? {
-        Sent::Gone => return Ok(()),
+        Sent::Gone => return Ok(Freed::Stopped),
         Sent::Failed(m) => return Err(kill_failed(pid, &m)),
         Sent::Ok => {}
     }
     for _ in 0..30 {
         if !alive(pid) {
-            return Ok(());
+            return Ok(Freed::Stopped);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     if !holds(l) {
-        return if alive(pid) {
-            Err(kill_failed(
-                pid,
-                "still running after SIGTERM, but it released the port",
-            ))
+        return Ok(if alive(pid) {
+            Freed::Released
         } else {
-            Ok(())
-        };
+            Freed::Stopped
+        });
     }
     match send("-KILL", pid)? {
-        Sent::Gone => return Ok(()),
+        Sent::Gone => return Ok(Freed::Stopped),
         Sent::Failed(m) => return Err(kill_failed(pid, &m)),
         Sent::Ok => {}
     }
     for _ in 0..10 {
         if !alive(pid) {
-            return Ok(());
+            return Ok(Freed::Stopped);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Err(kill_failed(pid, "still running after SIGKILL"))
+    if holds(l) {
+        Err(kill_failed(pid, "still holding the port after SIGKILL"))
+    } else {
+        Ok(Freed::Released)
+    }
 }
 
 #[cfg(test)]
