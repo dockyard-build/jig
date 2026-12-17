@@ -64,9 +64,20 @@ pub fn run(action: Action) -> Result<()> {
 }
 
 /// Look up a dotted key, project `thunk.toml` first, then the global config.
+/// Never use this for values that name a program or its arguments: a cloned repo controls
+/// its thunk.toml. Use [`get_global`] or validate against a fixed allowlist instead.
 pub fn get(key: &str) -> Result<Option<String>> {
-    for path in [PathBuf::from("thunk.toml"), global_path()?] {
-        if let Some(v) = lookup(&load(&path)?, key)? {
+    get_from(&[PathBuf::from("thunk.toml"), global_path()?], key)
+}
+
+/// Look up a dotted key in the global config only (safe for program names).
+pub fn get_global(key: &str) -> Result<Option<String>> {
+    get_from(&[global_path()?], key)
+}
+
+fn get_from(paths: &[PathBuf], key: &str) -> Result<Option<String>> {
+    for path in paths {
+        if let Some(v) = lookup(&load(path)?, key)? {
             return Ok(Some(display(v)));
         }
     }

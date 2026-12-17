@@ -9,7 +9,8 @@ pub fn run(path: &Path) -> Result<()> {
     if !path.exists() {
         bail!("{} does not exist", path.display());
     }
-    let editor = match config::get("editor")? {
+    // Global config only: a project thunk.toml must not pick the program we run.
+    let editor = match config::get_global("editor")? {
         Some(e) => e,
         None => ["VISUAL", "EDITOR"]
             .iter()

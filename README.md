@@ -57,8 +57,8 @@ Global settings live in `<config dir>/thunk/config.toml` (`~/Library/Application
 
 | Key | Used by |
 |-----|---------|
-| `editor` | `open` |
-| `deploy.provider` | `deploy` (`vercel` or `netlify`) |
+| `editor` | `open` (global config only; a project `thunk.toml` cannot set it) |
+| `deploy.provider` | `deploy` (`vercel` or `netlify`; anything else is rejected) |
 
 ## Development
 

@@ -9,7 +9,8 @@ pub fn run(provider: Option<String>, prod: bool, args: &[String]) -> Result<()> 
         Some(p) => p,
         None => config::get("deploy.provider")?.unwrap_or_else(|| "vercel".into()),
     };
-    // Both CLIs take `deploy [--prod]`.
+    // The provider may come from a project thunk.toml, so it is only ever matched against this
+    // fixed allowlist, never run as a free-form command. Both CLIs take `deploy [--prod]`.
     let bin = match provider.as_str() {
         "vercel" | "netlify" => provider.as_str(),
         other => bail!("unknown deploy provider `{other}` (supported: vercel, netlify)"),
