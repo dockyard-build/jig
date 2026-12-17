@@ -8,7 +8,7 @@ use clap_complete::{Shell, generate};
 use crate::commands::{clean, config, deploy, open, page_perf, setup, shell, start, test_perf};
 
 #[derive(Parser)]
-#[command(name = "thunk", version, about = "Run your dev life from the terminal")]
+#[command(name = crate::brand::BIN, version, about = "Run your dev life from the terminal")]
 pub struct Cli {
     /// Print machine-readable JSON on stdout (errors included)
     #[arg(long, global = true)]

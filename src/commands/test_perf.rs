@@ -125,14 +125,14 @@ pub fn run(ctx: &Ctx, opts: Options) -> Result<()> {
     let stats = stats.lock().unwrap();
     let summary = summarize(&url, &opts, &stats, elapsed);
     let text = render(&summary);
-    emit(ctx, &summary, || text.clone())?;
-    if let Some(path) = &opts.output {
-        write_report(path, &text, &summary)?;
-    }
+    // Fail before emitting so --json stdout is exactly one document (the summary or the error).
     if summary.requests == 0 {
         bail!("no responses received");
     }
-    Ok(())
+    if let Some(path) = &opts.output {
+        write_report(path, &text, &summary)?;
+    }
+    emit(ctx, &summary, || text.clone())
 }
 
 async fn worker(
