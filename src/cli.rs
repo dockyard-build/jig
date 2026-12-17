@@ -1,7 +1,6 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use crate::output::Ctx;
 use crate::plugins;
@@ -9,7 +8,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    clean, config, deploy, open, page_perf, plugin, provider, setup, shell, start, test_perf, trust,
+    clean, clone, config, deploy, doctor, open, perf, plugin, provider, shell, start, trust,
 };
 
 #[derive(Parser)]
@@ -38,7 +37,7 @@ pub enum Commands {
         shell: Shell,
     },
 
-    /// Print a shell function that lets `mkcd`, `start` and `setup` cd into the new directory.
+    /// Print a shell function that lets `mkcd`, `clone` and `start` cd into the new directory.
     ///
     /// Add `eval "$(jig init zsh)"` to ~/.zshrc (or bash: ~/.bashrc,
     /// fish: `jig init fish | source` in config.fish).
@@ -55,25 +54,22 @@ pub enum Commands {
     },
 
     /// Clone a git repo, install its dependencies and cd into it (needs `jig init`)
-    Start {
+    Clone {
         /// Repository URL (https://... or git@host:owner/repo.git)
         repo: String,
+        /// Directory to clone into (default: the repo's name)
+        dir: Option<PathBuf>,
         /// Skip installing dependencies
         #[arg(long)]
         no_install: bool,
     },
 
-    /// Scaffold a new project from a stack template
-    Setup {
-        /// Stack to scaffold
-        #[arg(value_enum)]
-        stack: setup::Stack,
-        /// Directory to create the project in
-        dir: PathBuf,
-        /// Scaffold even if the directory is not empty
-        #[arg(long)]
-        force: bool,
-    },
+    /// Scaffold a new project from a stack template and cd into it
+    Start(start::Opts),
+
+    /// Deprecated: use `start`
+    #[command(hide = true)]
+    Setup(start::Opts),
 
     /// Open a path in your editor (config `editor`, $VISUAL, $EDITOR, else `code`)
     Open {
@@ -113,42 +109,22 @@ pub enum Commands {
     /// Review and approve the commands this project's jig.toml defines
     Trust(trust::Opts),
 
-    /// Load test a URL with a built-in HTTP load generator
-    TestPerf {
-        /// URL to test (https:// is assumed if no scheme is given)
-        url: String,
-        /// How long to run, e.g. 10s, 1m
-        #[arg(short, long, default_value = "10s", value_parser = crate::util::parse_duration)]
-        duration: Duration,
-        /// Number of concurrent connections
-        #[arg(short, long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
-        connections: u32,
-        /// Per-request timeout, e.g. 5s
-        #[arg(long, default_value = "10s", value_parser = crate::util::parse_duration)]
-        timeout: Duration,
-        /// Show a live chart of RPS and latency (press q to stop early)
-        #[arg(long)]
-        live: bool,
-        #[arg(long, hide = true)]
-        json: bool,
-        /// Write a report to this file (JSON if it ends in .json, else text)
-        #[arg(short, long)]
-        output: Option<PathBuf>,
+    /// Load test a URL or analyze a page in headless Chrome
+    Perf {
+        #[command(subcommand)]
+        action: perf::Action,
     },
 
-    /// Load a page in headless Chrome and report Web Vitals and page weight
-    PagePerf {
-        /// URL to analyze (https:// is assumed if no scheme is given)
-        url: String,
-        /// Path to a Chrome/Chromium binary (default: auto-detect)
-        #[arg(long)]
-        chrome: Option<PathBuf>,
-        #[arg(long, hide = true)]
-        json: bool,
-        /// Write a report to this file (JSON if it ends in .json, else text)
-        #[arg(long)]
-        save: Option<PathBuf>,
-    },
+    /// Deprecated: use `perf load`
+    #[command(hide = true)]
+    TestPerf(perf::load::Options),
+
+    /// Deprecated: use `perf page`
+    #[command(hide = true)]
+    PagePerf(perf::page::Options),
+
+    /// Check that the tools this project needs are installed at the right versions
+    Doctor,
 
     /// A plugin: `jig <name> [args]` runs the `jig-<name>` executable
     #[command(external_subcommand)]
@@ -158,10 +134,12 @@ pub enum Commands {
 impl Cli {
     /// Global flags as a context; the legacy per-command `--json` is an alias for the global one.
     pub fn ctx(&self) -> Ctx {
-        let local_json = matches!(
-            self.command,
-            Commands::TestPerf { json: true, .. } | Commands::PagePerf { json: true, .. }
-        );
+        let local_json = match &self.command {
+            Commands::Perf { action } => action.local_json(),
+            Commands::TestPerf(o) => o.json,
+            Commands::PagePerf(o) => o.json,
+            _ => false,
+        };
         Ctx::from_globals(self.json || local_json, self.yes, self.verbose)
     }
 }
@@ -180,13 +158,16 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             plugins::exec(&ctx, &project, &name, &args[1..])
         }
         Commands::Provider { action } => provider::run(&ctx, action),
+        Commands::Doctor => doctor::run(&ctx),
         command => run_builtin(&ctx, command).map(|()| ExitCode::SUCCESS),
     }
 }
 
 fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
     match command {
-        Commands::External(_) | Commands::Provider { .. } => unreachable!("handled in run"),
+        Commands::External(_) | Commands::Provider { .. } | Commands::Doctor => {
+            unreachable!("handled in run")
+        }
         Commands::Plugin { action } => plugin::run(ctx, action),
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
@@ -195,39 +176,39 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         }
         Commands::Init { shell } => shell::init(ctx, shell),
         Commands::Mkcd { dir } => shell::mkcd(ctx, &dir),
-        Commands::Start { repo, no_install } => start::run(ctx, &repo, no_install),
-        Commands::Setup { stack, dir, force } => setup::run(ctx, stack, &dir, force),
+        Commands::Clone {
+            repo,
+            dir,
+            no_install,
+        } => clone::run(ctx, &repo, dir, no_install),
+        Commands::Start(opts) => start::run(ctx, opts),
+        Commands::Setup(opts) => {
+            deprecated("setup", "start");
+            start::run(ctx, opts)
+        }
         Commands::Open { path } => open::run(ctx, &path),
         Commands::Clean { dry_run } => clean::run(ctx, dry_run),
         Commands::Deploy(opts) => deploy::run(ctx, opts),
         Commands::Config { action } => config::run(ctx, action),
         Commands::Trust(opts) => trust::run(ctx, opts),
-        Commands::TestPerf {
-            url,
-            duration,
-            connections,
-            timeout,
-            live,
-            json: _,
-            output,
-        } => test_perf::run(
-            ctx,
-            test_perf::Options {
-                url,
-                duration,
-                connections,
-                timeout,
-                live,
-                output,
-            },
-        ),
-        Commands::PagePerf {
-            url,
-            chrome,
-            json: _,
-            save,
-        } => page_perf::run(ctx, &url, chrome, save),
+        Commands::Perf { action } => perf::run(ctx, action),
+        Commands::TestPerf(o) => {
+            deprecated("test-perf", "perf load");
+            perf::load::run(ctx, o)
+        }
+        Commands::PagePerf(o) => {
+            deprecated("page-perf", "perf page");
+            perf::page::run(ctx, o)
+        }
     }
+}
+
+/// One-line notice on stderr for the old command names.
+fn deprecated(old: &str, new: &str) {
+    eprintln!(
+        "{b}: `{old}` is deprecated, use `{b} {new}`",
+        b = crate::brand::BIN
+    );
 }
 
 #[cfg(test)]

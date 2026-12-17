@@ -17,12 +17,27 @@ use serde::Serialize;
 use crate::output::{Ctx, emit};
 use crate::util::{human_bytes, with_scheme, write_report};
 
+#[derive(clap::Args)]
 pub struct Options {
+    /// URL to test (https:// is assumed if no scheme is given)
     pub url: String,
+    /// How long to run, e.g. 10s, 1m
+    #[arg(short, long, default_value = "10s", value_parser = crate::util::parse_duration)]
     pub duration: Duration,
+    /// Number of concurrent connections
+    #[arg(short, long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
     pub connections: u32,
+    /// Per-request timeout, e.g. 5s
+    #[arg(long, default_value = "10s", value_parser = crate::util::parse_duration)]
     pub timeout: Duration,
+    /// Show a live chart of RPS and latency (press q to stop early)
+    #[arg(long)]
     pub live: bool,
+    /// Alias for the global --json (kept from the old `test-perf`)
+    #[arg(long, hide = true)]
+    pub json: bool,
+    /// Write a report to this file (JSON if it ends in .json, else text)
+    #[arg(short, long)]
     pub output: Option<PathBuf>,
 }
 

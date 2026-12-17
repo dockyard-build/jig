@@ -1,80 +1,94 @@
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use clap::{Args, ValueEnum};
 
 use super::shell;
 use crate::output::Ctx;
 use crate::util::run_cmd;
 
-pub fn run(_ctx: &Ctx, repo: &str, no_install: bool) -> Result<()> {
-    let name = repo_dir_name(repo)?;
-    if Path::new(&name).exists() {
-        bail!("`{name}` already exists here");
-    }
-
-    eprintln!("Cloning {repo} into {name}...");
-    run_cmd(Command::new("git").args(["clone", "--", repo, &name]))?;
-
-    let dir = Path::new(&name);
-    shell::cd_into(dir)?;
-
-    if no_install {
-        return Ok(());
-    }
-    if !dir.join("package.json").exists() {
-        eprintln!("No package.json, skipping dependency install");
-        return Ok(());
-    }
-    let pm = package_manager(dir);
-    eprintln!("Installing dependencies with {pm}...");
-    run_cmd(Command::new(pm).arg("install").current_dir(dir))
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Stack {
+    /// Next.js app via `pnpm create next-app`
+    Nextjs,
+    /// Rust binary crate via `cargo init`
+    Rust,
+    /// Rust library crate via `cargo init --lib`
+    RustLib,
 }
 
-/// Pick the package manager from the lockfile; npm when there is none.
-fn package_manager(dir: &Path) -> &'static str {
-    [
-        ("pnpm-lock.yaml", "pnpm"),
-        ("bun.lock", "bun"),
-        ("bun.lockb", "bun"),
-        ("yarn.lock", "yarn"),
-        ("package-lock.json", "npm"),
-    ]
-    .into_iter()
-    .find(|(lock, _)| dir.join(lock).exists())
-    .map_or("npm", |(_, pm)| pm)
+#[derive(Args)]
+pub struct Opts {
+    /// Stack to scaffold (nextjs, rust, rust-lib)
+    #[arg(value_parser = parse_stack)]
+    pub stack: Stack,
+    /// Directory to create the project in
+    pub dir: PathBuf,
+    /// Scaffold even if the directory is not empty
+    #[arg(long)]
+    pub force: bool,
 }
 
-/// Directory name git clone would use: last path segment, minus a trailing `/` and `.git`.
-fn repo_dir_name(repo: &str) -> Result<String> {
-    let trimmed = repo.trim().trim_end_matches('/');
-    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    let name = trimmed.rsplit(['/', ':']).next().unwrap_or_default();
-    if name.is_empty() || name == "." || name == ".." {
-        bail!("can't work out a directory name from `{repo}`");
+/// `start <url>` is a common slip for `clone <url>`; say so instead of listing stacks.
+fn parse_stack(s: &str) -> Result<Stack, String> {
+    if s.contains("://") || s.starts_with("git@") || s.ends_with(".git") {
+        return Err(format!(
+            "`{s}` looks like a git URL, did you mean `{} clone {s}`?",
+            crate::brand::BIN
+        ));
     }
-    Ok(name.to_string())
+    Stack::from_str(s, true).map_err(|_| {
+        let names: Vec<_> = Stack::value_variants()
+            .iter()
+            .filter_map(|v| v.to_possible_value())
+            .map(|v| v.get_name().to_string())
+            .collect();
+        format!(
+            "unknown stack `{s}` (expected one of: {})",
+            names.join(", ")
+        )
+    })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::repo_dir_name;
-
-    #[test]
-    fn parses_repo_names() {
-        for (input, want) in [
-            ("https://github.com/octocat/Hello-World", "Hello-World"),
-            ("https://github.com/octocat/Hello-World.git", "Hello-World"),
-            ("https://github.com/octocat/Hello-World/", "Hello-World"),
-            ("https://github.com/octocat/Hello-World.git/", "Hello-World"),
-            ("git@github.com:owner/repo.git", "repo"),
-            ("git@host:repo.git", "repo"),
-            ("https://github.com/me/my.github.io", "my.github.io"),
-            ("https://github.com/me/dotgit.gitx", "dotgit.gitx"),
-        ] {
-            assert_eq!(repo_dir_name(input).unwrap(), want, "{input}");
+pub fn run(_ctx: &Ctx, o: Opts) -> Result<()> {
+    let (stack, dir, force) = (o.stack, o.dir.as_path(), o.force);
+    if dir.exists() {
+        let mut entries =
+            std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
+        if entries.next().is_some() && !force {
+            bail!(
+                "{} is not empty (use --force to scaffold anyway)",
+                dir.display()
+            );
         }
-        assert!(repo_dir_name("git@host:").is_err());
-        assert!(repo_dir_name("").is_err());
     }
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    eprintln!(
+        "Setting up a {} project in {}",
+        stack.to_possible_value().unwrap().get_name(),
+        dir.display()
+    );
+
+    let mut cmd = match stack {
+        Stack::Nextjs => {
+            let mut c = Command::new("pnpm");
+            c.args(["create", "next-app@latest", "."]);
+            c
+        }
+        Stack::Rust | Stack::RustLib => {
+            let mut c = Command::new("cargo");
+            c.args([
+                "init",
+                if matches!(stack, Stack::Rust) {
+                    "--bin"
+                } else {
+                    "--lib"
+                },
+            ]);
+            c
+        }
+    };
+    run_cmd(cmd.current_dir(dir))?;
+    shell::cd_into(dir)
 }

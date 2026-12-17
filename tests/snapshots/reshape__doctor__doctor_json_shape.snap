@@ -1,0 +1,58 @@
+---
+source: tests/reshape.rs
+expression: v
+---
+{
+  "checks": [
+    {
+      "fix": null,
+      "found": "[version]",
+      "name": "git",
+      "ok": true,
+      "wanted": null
+    },
+    {
+      "fix": "install the GitHub CLI: https://cli.github.com",
+      "found": "[none]",
+      "name": "gh",
+      "ok": true,
+      "wanted": null
+    },
+    {
+      "fix": "install tmux (brew install tmux)",
+      "found": "[none]",
+      "name": "tmux",
+      "ok": true,
+      "wanted": null
+    },
+    {
+      "fix": null,
+      "found": "[none]",
+      "name": "config",
+      "ok": true,
+      "wanted": null
+    },
+    {
+      "fix": null,
+      "found": "[version]",
+      "name": "node",
+      "ok": true,
+      "wanted": "20"
+    },
+    {
+      "fix": null,
+      "found": "[version]",
+      "name": "pnpm",
+      "ok": true,
+      "wanted": "9.1.0"
+    },
+    {
+      "fix": null,
+      "found": "[version]",
+      "name": "trust",
+      "ok": true,
+      "wanted": null
+    }
+  ],
+  "ok": true
+}

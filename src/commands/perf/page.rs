@@ -95,8 +95,24 @@ struct Report {
     resources: Vec<ResourceEntry>,
 }
 
-pub fn run(ctx: &Ctx, url: &str, chrome: Option<PathBuf>, save: Option<PathBuf>) -> Result<()> {
-    let url = with_scheme(url);
+#[derive(clap::Args)]
+pub struct Options {
+    /// URL to analyze (https:// is assumed if no scheme is given)
+    pub url: String,
+    /// Path to a Chrome/Chromium binary (default: auto-detect)
+    #[arg(long)]
+    pub chrome: Option<PathBuf>,
+    /// Alias for the global --json (kept from the old `page-perf`)
+    #[arg(long, hide = true)]
+    pub json: bool,
+    /// Write a report to this file (JSON if it ends in .json, else text)
+    #[arg(long)]
+    pub save: Option<PathBuf>,
+}
+
+pub fn run(ctx: &Ctx, o: Options) -> Result<()> {
+    let (chrome, save) = (o.chrome, o.save);
+    let url = with_scheme(&o.url);
     eprintln!("Loading {url} in headless Chrome...");
 
     let launch = LaunchOptions::default_builder()

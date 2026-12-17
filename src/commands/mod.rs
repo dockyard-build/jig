@@ -1,12 +1,12 @@
 pub mod clean;
+pub mod clone;
 pub mod config;
 pub mod deploy;
+pub mod doctor;
 pub mod open;
-pub mod page_perf;
+pub mod perf;
 pub mod plugin;
 pub mod provider;
-pub mod setup;
 pub mod shell;
 pub mod start;
-pub mod test_perf;
 pub mod trust;
