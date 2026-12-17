@@ -1,0 +1,159 @@
+use anyhow::Result;
+use clap::Subcommand;
+use serde_json::{Value, json};
+
+use crate::commands::shell::cd_into;
+use crate::config::Config;
+use crate::output::{Ctx, emit};
+use crate::paths::{self, Project};
+use crate::worktree;
+
+#[derive(Subcommand)]
+pub enum Action {
+    /// Create a worktree on a branch, copy files, run setup and cd into it
+    New {
+        /// Branch (and worktree) name
+        name: String,
+        /// Start a new branch from this ref (default: the base branch)
+        #[arg(long)]
+        from: Option<String>,
+        /// Skip `worktree.setup` and the detected dependency install
+        #[arg(long)]
+        no_setup: bool,
+        /// Only show what would be done
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List worktrees with their branch, changes and distance from the base branch
+    Ls,
+    /// Remove a worktree (and its branch if merged)
+    Rm {
+        /// Worktree name
+        name: String,
+        /// Remove even with uncommitted changes
+        #[arg(long)]
+        force: bool,
+        /// Keep the branch even if it is merged
+        #[arg(long)]
+        keep_branch: bool,
+        /// Only show what would be done
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// cd into a worktree (needs `jig init`)
+    Cd {
+        /// Worktree name
+        name: String,
+    },
+    /// Forget worktrees whose directory was deleted
+    Prune {
+        /// Only list what would be pruned
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+fn project() -> Result<Project> {
+    paths::project(&std::env::current_dir()?)
+}
+
+pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
+    let project = project()?;
+    match action {
+        Action::New {
+            name,
+            from,
+            no_setup,
+            dry_run,
+        } => {
+            if dry_run {
+                let cfg = Config::load(&project)?;
+                let p = worktree::plan(&project, &cfg, &name, from.as_deref(), !no_setup)?;
+                return emit(ctx, &p, || {
+                    let mut s = format!("directory: {}\n", p.dir.display());
+                    s += &if p.branch_exists {
+                        format!("git worktree add {} {}\n", p.dir.display(), p.branch)
+                    } else {
+                        format!(
+                            "git worktree add -b {} {} {}\n",
+                            p.branch,
+                            p.dir.display(),
+                            p.from
+                        )
+                    };
+                    for c in &p.copies {
+                        s += &format!("copy {c}\n");
+                    }
+                    for c in &p.setup {
+                        s += &format!("run {}\n", c.join(" "));
+                    }
+                    s
+                });
+            }
+            let rec = worktree::create_with(ctx, &project, &name, from.as_deref(), !no_setup)?;
+            let mut v = serde_json::to_value(&rec)?;
+            v["name"] = json!(name);
+            emit(ctx, &v, || format!("{}\n", rec.path.display()))?;
+            cd_into(&rec.path)
+        }
+        Action::Ls => {
+            let all = worktree::list(&project)?;
+            emit(ctx, &json!({ "worktrees": all }), || {
+                all.iter()
+                    .map(|w| {
+                        format!(
+                            "{}{}\t{}\t{}\t{}\t{}\n",
+                            w.name,
+                            if w.managed { "" } else { " (unmanaged)" },
+                            w.branch.as_deref().unwrap_or("(detached)"),
+                            if w.dirty > 0 {
+                                format!("{} changed", w.dirty)
+                            } else {
+                                "clean".into()
+                            },
+                            match (w.ahead, w.behind) {
+                                (Some(a), Some(b)) => format!("+{a}/-{b}"),
+                                _ => "-".into(),
+                            },
+                            w.path.display()
+                        )
+                    })
+                    .collect()
+            })
+        }
+        Action::Rm {
+            name,
+            force,
+            keep_branch,
+            dry_run,
+        } => {
+            let r = worktree::remove_with(ctx, &project, &name, force, keep_branch, dry_run)?;
+            let key = if dry_run { "would_remove" } else { "removed" };
+            emit(ctx, &json!({ key: r }), || {
+                format!(
+                    "{} {}{}\n",
+                    if dry_run { "would remove" } else { "removed" },
+                    r.path.display(),
+                    match (&r.branch, r.branch_deleted) {
+                        (Some(b), true) => format!(" and branch {b}"),
+                        _ => String::new(),
+                    }
+                )
+            })
+        }
+        Action::Cd { name } => {
+            let w = worktree::find(&project, &name)?;
+            emit(ctx, &json!({"name": w.name, "path": w.path}), || {
+                format!("{}\n", w.path.display())
+            })?;
+            cd_into(&w.path)
+        }
+        Action::Prune { dry_run } => {
+            let pruned = worktree::prune(&project, dry_run)?;
+            let v: Value = json!({ "pruned": pruned });
+            emit(ctx, &v, || {
+                pruned.iter().map(|n| format!("pruned {n}\n")).collect()
+            })
+        }
+    }
+}

@@ -209,6 +209,36 @@ pub fn rebase_in_progress(root: &Path) -> bool {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeEntry {
+    pub path: PathBuf,
+    /// None when detached or bare.
+    pub branch: Option<String>,
+}
+
+/// All worktrees of the repo containing `root`; the main one is first.
+pub fn worktree_list(root: &Path) -> Result<Vec<WorktreeEntry>> {
+    Ok(parse_worktrees(&git(
+        &["worktree", "list", "--porcelain", "-z"],
+        root,
+    )?))
+}
+
+fn parse_worktrees(out: &str) -> Vec<WorktreeEntry> {
+    let mut v: Vec<WorktreeEntry> = Vec::new();
+    for field in out.split('\0') {
+        if let Some(p) = field.strip_prefix("worktree ") {
+            v.push(WorktreeEntry {
+                path: PathBuf::from(p),
+                branch: None,
+            });
+        } else if let (Some(b), Some(last)) = (field.strip_prefix("branch "), v.last_mut()) {
+            last.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+        }
+    }
+    v
+}
+
 pub fn gh_available() -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
@@ -253,6 +283,26 @@ pub fn gh(root: &Path, args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_worktree_list() {
+        let s = "worktree /r\0HEAD abc\0branch refs/heads/main\0\0\
+                 worktree /w/a b\0HEAD def\0detached\0\0\
+                 worktree /w/c\0HEAD 123\0branch refs/heads/feat/x\0locked\0\0";
+        let w = parse_worktrees(s);
+        let got: Vec<_> = w
+            .iter()
+            .map(|w| (w.path.to_str().unwrap(), w.branch.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("/r", Some("main")),
+                ("/w/a b", None),
+                ("/w/c", Some("feat/x"))
+            ]
+        );
+    }
 
     #[test]
     fn parses_porcelain_v2() {

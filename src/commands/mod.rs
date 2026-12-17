@@ -15,3 +15,4 @@ pub mod start;
 pub mod status;
 pub mod sync;
 pub mod trust;
+pub mod wt;

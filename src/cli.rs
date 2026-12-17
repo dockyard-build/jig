@@ -9,7 +9,7 @@ use clap_complete::{Shell, generate};
 
 use crate::commands::{
     branch, clean, clone, config, deploy, doctor, gh, open, perf, plugin, provider, save, shell,
-    start, status, sync, trust,
+    start, status, sync, trust, wt,
 };
 
 #[derive(Parser)]
@@ -145,6 +145,12 @@ pub enum Commands {
         action: branch::Action,
     },
 
+    /// Create, list and remove git worktrees
+    Wt {
+        #[command(subcommand)]
+        action: wt::Action,
+    },
+
     /// Push the branch and open a pull request (needs `gh`)
     Pr(gh::PrOpts),
 
@@ -209,6 +215,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::Sync(o) => sync::sync(ctx, o),
         Commands::Pull => sync::pull(ctx),
         Commands::Branch { action } => branch::run(ctx, action),
+        Commands::Wt { action } => wt::run(ctx, action),
         Commands::Pr(o) => gh::pr(ctx, o),
         Commands::Prs => gh::prs(ctx),
         Commands::Completions { shell } => {
