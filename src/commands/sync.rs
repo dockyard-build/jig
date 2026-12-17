@@ -56,7 +56,14 @@ pub fn sync(ctx: &Ctx, o: Opts) -> Result<()> {
             );
         }
         if on_base {
-            return Err(not_ff());
+            return Err(JigError::new(
+                "not_fast_forward",
+                "can't fast-forward, the branches have diverged",
+            )
+            .with_hint(format!(
+                "your local {base} has diverged from {onto}; rebase or reset it manually"
+            ))
+            .into());
         }
         return Err(e);
     }
@@ -78,9 +85,23 @@ fn not_ff() -> anyhow::Error {
 
 pub fn pull(ctx: &Ctx) -> Result<()> {
     let root = git::repo_root(&std::env::current_dir()?)?;
-    match run_git(&["pull", "--ff-only"], &root) {
-        Ok(_) => emit(ctx, &json!({"pulled": true}), || "up to date\n".into()),
-        Err(e) if format!("{e:#}").to_lowercase().contains("fast-forward") => Err(not_ff()),
-        Err(e) => Err(anyhow!(e)),
+    let before = git::rev_parse(&root, "HEAD").ok();
+    // LC_ALL=C so the message match below works in any locale.
+    let out = std::process::Command::new("git")
+        .args(["pull", "--ff-only"])
+        .env("LC_ALL", "C")
+        .current_dir(&root)
+        .output()
+        .map_err(|e| anyhow!("failed to run `git`: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        if err.to_lowercase().contains("fast-forward") {
+            return Err(not_ff());
+        }
+        return Err(anyhow!("`git pull --ff-only` failed: {}", err.trim()));
     }
+    let updated = before != git::rev_parse(&root, "HEAD").ok();
+    emit(ctx, &json!({"pulled": true, "updated": updated}), || {
+        if updated { "updated\n" } else { "up to date\n" }.into()
+    })
 }

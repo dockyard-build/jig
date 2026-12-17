@@ -30,13 +30,19 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
     let root = git::repo_root(&std::env::current_dir()?)?;
     match action {
         Action::New { name, from } => {
-            if !git::git_ok(&root, &["check-ref-format", "--branch", &name])? {
+            if name.starts_with('-')
+                || name.contains("@{")
+                || !git::git_ok(&root, &["check-ref-format", "--branch", &name])?
+            {
                 return Err(JigError::new(
                     "invalid_branch_name",
                     format!("`{name}` is not a valid branch name"),
                 )
                 .with_hint("avoid spaces, `..`, `~`, `^`, `:` and a leading `-`")
                 .into());
+            }
+            if from.as_deref().is_some_and(|f| f.starts_with('-')) {
+                return Err(JigError::new("usage", "--from must be a ref, not an option").into());
             }
             let from = match from {
                 Some(f) => f,
@@ -57,16 +63,24 @@ struct Candidate {
     squash: bool,
 }
 
-fn pr_merged(root: &std::path::Path, branch: &str) -> bool {
+/// A merged PR for `branch` whose head is exactly the local tip (a reused name doesn't count).
+fn pr_merged(root: &std::path::Path, branch: &str, tip: &str) -> bool {
     git::gh(
         root,
         &[
-            "pr", "list", "--state", "merged", "--head", branch, "--json", "number",
+            "pr",
+            "list",
+            "--state",
+            "merged",
+            "--head",
+            branch,
+            "--json",
+            "number,headRefOid",
         ],
     )
     .ok()
     .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
-    .is_some_and(|v| !v.is_empty())
+    .is_some_and(|v| v.iter().any(|p| p["headRefOid"].as_str() == Some(tip)))
 }
 
 fn clean(ctx: &Ctx, root: &std::path::Path, dry_run: bool) -> Result<()> {
@@ -78,12 +92,16 @@ fn clean(ctx: &Ctx, root: &std::path::Path, dry_run: bool) -> Result<()> {
         if b == base || Some(&b) == current.as_ref() {
             continue;
         }
+        let tip = git::rev_parse(root, &b)?;
+        if tip == git::rev_parse(root, &base)? {
+            continue; // no commits of its own, not merged work
+        }
         if git::is_merged(root, &b, &base)? {
             doomed.push(Candidate {
                 name: b,
                 squash: false,
             });
-        } else if gh && pr_merged(root, &b) {
+        } else if gh && pr_merged(root, &b, &tip) {
             doomed.push(Candidate {
                 name: b,
                 squash: true,
@@ -121,7 +139,7 @@ fn clean(ctx: &Ctx, root: &std::path::Path, dry_run: bool) -> Result<()> {
         std::io::stdin().lock().read_line(&mut a)?;
         if !matches!(a.trim(), "y" | "Y" | "yes") {
             eprintln!("Aborted");
-            return Ok(());
+            return emit(ctx, &json!({"deleted": [], "kept": kept}), String::new);
         }
     }
     let mut deleted = Vec::new();

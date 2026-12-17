@@ -148,6 +148,10 @@ fn parse_status(out: &str) -> Vec<Change> {
     v
 }
 
+pub fn rev_parse(root: &Path, r: &str) -> Result<String> {
+    git(&["rev-parse", r], root)
+}
+
 /// The upstream of `branch` (e.g. `origin/main`), if it has one.
 pub fn upstream(root: &Path, branch: &str) -> Option<String> {
     git(

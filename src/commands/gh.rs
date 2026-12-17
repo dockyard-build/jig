@@ -55,7 +55,10 @@ pub fn pr(ctx: &Ctx, o: PrOpts) -> Result<()> {
     }
     eprintln!("pushing {branch}");
     run_git(&["push", "-u", "origin", &branch], &root)?;
-    if let Ok(url) = git::gh(&root, &["pr", "view", "--json", "url", "--jq", ".url"]) {
+    let open = [
+        "pr", "list", "--head", &branch, "--state", "open", "--json", "url", "--jq", ".[0].url",
+    ];
+    if let Ok(url) = git::gh(&root, &open) {
         if !url.is_empty() {
             return emit(ctx, &json!({"url": url, "created": false}), || {
                 format!("{url}\n")
@@ -76,7 +79,14 @@ pub fn pr(ctx: &Ctx, o: PrOpts) -> Result<()> {
 fn failed(state: &str) -> bool {
     matches!(
         state.to_uppercase().as_str(),
-        "FAILURE" | "FAIL" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED"
+        "FAILURE"
+            | "FAIL"
+            | "ERROR"
+            | "TIMED_OUT"
+            | "STARTUP_FAILURE"
+            | "ACTION_REQUIRED"
+            | "CANCELLED"
+            | "CANCELED"
     )
 }
 
@@ -196,6 +206,17 @@ fn fetch_checks(root: &std::path::Path, target: Option<&str>) -> Result<Vec<Valu
 pub fn ci(ctx: &Ctx, target: Option<String>) -> Result<ExitCode> {
     let root = git::repo_root(&std::env::current_dir()?)?;
     git::require_gh()?;
+    let target = match target {
+        Some(t) if t.contains("://") => match t.split("/pull/").nth(1) {
+            Some(rest) => Some(rest.chars().take_while(char::is_ascii_digit).collect()),
+            None => {
+                return Err(JigError::new("usage", format!("`{t}` is not a PR URL"))
+                    .with_hint("pass a PR number, a PR URL or a branch name")
+                    .into());
+            }
+        },
+        t => t,
+    };
     let checks = fetch_checks(&root, target.as_deref())?;
     let ok = !checks
         .iter()
@@ -212,7 +233,7 @@ pub fn ci(ctx: &Ctx, target: Option<String>) -> Result<ExitCode> {
             );
         }
         if s.is_empty() {
-            s.push_str("no checks\n");
+            s.push_str("no checks found\n");
         }
         s
     })?;

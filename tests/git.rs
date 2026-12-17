@@ -1,3 +1,5 @@
+#![cfg(unix)] // the fakes are sh scripts
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as Std;
@@ -351,7 +353,10 @@ fn clean_fixture() -> Fx {
     git(&fx.work, &["switch", "-q", "-c", "done"]);
     commit_file(&fx.work, "d.txt", "d\n");
     git(&fx.work, &["switch", "-q", "main"]);
-    git(&fx.work, &["merge", "-q", "done"]);
+    git(
+        &fx.work,
+        &["merge", "-q", "--no-ff", "-m", "merge done", "done"],
+    );
     git(&fx.work, &["switch", "-q", "-c", "wip"]);
     commit_file(&fx.work, "w.txt", "w\n");
     git(&fx.work, &["switch", "-q", "main"]);
@@ -402,9 +407,10 @@ fn branch_clean_needs_yes_without_a_tty() {
 #[test]
 fn branch_clean_removes_squash_merged_branches_via_gh() {
     let fx = clean_fixture();
-    let (bin, log) = fake_bin(Some(
-        r#"case "$*" in *"--head wip"*) echo '[{"number":4}]';; *) echo '[]';; esac"#,
-    ));
+    let tip = git(&fx.work, &["rev-parse", "wip"]);
+    let (bin, log) = fake_bin(Some(&format!(
+        r#"case "$*" in *"--head wip"*) echo '[{{"number":4,"headRefOid":"{tip}"}}]';; *) echo '[]';; esac"#
+    )));
     let out = jig(&fx.work)
         .env("PATH", bin.path())
         .args(["--json", "--yes", "branch", "clean"])
@@ -417,6 +423,119 @@ fn branch_clean_removes_squash_merged_branches_via_gh() {
             .unwrap()
             .contains("pr list --state merged --head wip")
     );
+}
+
+#[test]
+fn branch_clean_keeps_a_branch_whose_pr_head_differs() {
+    let fx = clean_fixture();
+    let (bin, _) = fake_bin(Some(
+        r#"echo '[{"number":4,"headRefOid":"0000000000000000000000000000000000000000"}]'"#,
+    ));
+    let out = jig(&fx.work)
+        .env("PATH", bin.path())
+        .args(["--json", "--yes", "branch", "clean"])
+        .output()
+        .unwrap();
+    assert_eq!(json(&out)["kept"], serde_json::json!(["wip"]));
+    assert!(branches(&fx.work).contains(&"wip".to_string()));
+}
+
+#[test]
+fn branch_clean_skips_branches_without_own_commits() {
+    let fx = fixture();
+    git(&fx.work, &["branch", "fresh"]);
+    let out = jig(&fx.work)
+        .args(["--json", "branch", "clean", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(json(&out)["would_delete"], serde_json::json!([]));
+}
+
+#[test]
+fn save_refuses_unresolved_conflicts() {
+    let fx = fixture();
+    git(&fx.work, &["switch", "-q", "-c", "feature"]);
+    commit_file(&fx.work, "f.txt", "mine\n");
+    git(&fx.work, &["switch", "-q", "main"]);
+    commit_file(&fx.work, "f.txt", "main\n");
+    let merge = Std::new("git")
+        .args(["merge", "feature"])
+        .current_dir(&fx.work)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    let out = jig(&fx.work)
+        .args(["--json", "save", "m"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json(&out)["error"]["code"], "unresolved_conflicts");
+}
+
+#[test]
+fn pull_reports_whether_anything_changed() {
+    let fx = fixture();
+    let out = jig(&fx.work).args(["--json", "pull"]).output().unwrap();
+    assert_eq!(json(&out)["updated"], false);
+    push_from_elsewhere(&fx, "r.txt", "r\n");
+    let out = jig(&fx.work).args(["--json", "pull"]).output().unwrap();
+    assert_eq!(json(&out)["updated"], true);
+}
+
+#[test]
+fn sync_on_diverged_base_does_not_suggest_sync() {
+    let fx = fixture();
+    commit_file(&fx.work, "local.txt", "l\n");
+    push_from_elsewhere(&fx, "remote.txt", "r\n");
+    let out = jig(&fx.work).args(["--json", "sync"]).output().unwrap();
+    let v = json(&out);
+    assert_eq!(v["error"]["code"], "not_fast_forward");
+    assert!(v["error"]["hint"].as_str().unwrap().contains("diverged"));
+}
+
+#[test]
+fn branch_new_rejects_option_like_names_and_refs() {
+    let fx = fixture();
+    for args in [
+        vec!["branch", "new", "@{-1}"],
+        vec!["branch", "new", "-x"],
+        vec!["branch", "new", "ok", "--from", "--orphan"],
+    ] {
+        let out = jig(&fx.work).arg("--json").args(&args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+    }
+}
+
+#[test]
+fn ci_treats_cancelled_as_failed_and_accepts_pr_urls() {
+    let fx = fixture();
+    let (bin, log) = fake_bin(Some(
+        r#"echo '[{"name":"build","state":"CANCELLED","link":"u"}]'"#,
+    ));
+    let out = jig(&fx.work)
+        .env("PATH", bin.path())
+        .args(["--json", "ci", "https://github.com/o/r/pull/12"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json(&out)["ok"], false);
+    assert!(
+        fs::read_to_string(log)
+            .unwrap()
+            .contains("pr checks 12 --json")
+    );
+
+    let out = jig(&fx.work)
+        .env("PATH", bin.path())
+        .args(["ci", "https://example.com/x"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
 }
 
 #[test]
@@ -447,7 +566,7 @@ fn pr_pushes_and_creates() {
     git(&fx.work, &["switch", "-q", "-c", "feature"]);
     commit_file(&fx.work, "x.txt", "x\n");
     let (bin, log) = fake_bin(Some(
-        r#"case "$1 $2" in "pr view") exit 1;; "pr create") echo "https://github.com/o/r/pull/7";; esac"#,
+        r#"case "$1 $2" in "pr list") echo "";; "pr create") echo "https://github.com/o/r/pull/7";; esac"#,
     ));
     let out = jig(&fx.work)
         .env("PATH", bin.path())
@@ -471,7 +590,7 @@ fn pr_reuses_an_existing_pr() {
     let fx = fixture();
     git(&fx.work, &["switch", "-q", "-c", "feature"]);
     let (bin, log) = fake_bin(Some(
-        r#"case "$1 $2" in "pr view") echo "https://github.com/o/r/pull/3";; esac"#,
+        r#"case "$1 $2" in "pr list") echo "https://github.com/o/r/pull/3";; esac"#,
     ));
     let out = jig(&fx.work)
         .env("PATH", bin.path())

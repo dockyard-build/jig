@@ -26,7 +26,16 @@ pub struct Opts {
 
 pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
     let root = git::repo_root(&std::env::current_dir()?)?;
-    let files: Vec<String> = git::changes(&root)?
+    let all_changes = git::changes(&root)?;
+    if all_changes.iter().any(|c| c.kind == ChangeKind::Conflicted) {
+        return Err(JigError::new(
+            "unresolved_conflicts",
+            "some files have unresolved merge conflicts",
+        )
+        .with_hint("resolve them, `git add` the files, then retry")
+        .into());
+    }
+    let files: Vec<String> = all_changes
         .into_iter()
         .filter(|c| c.staged || o.all || c.kind != ChangeKind::Untracked)
         .map(|c| c.path)
