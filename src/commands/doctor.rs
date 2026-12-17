@@ -156,30 +156,38 @@ pub fn checks() -> Vec<Check> {
         }
     };
 
-    if let Ok(stack) = detect::detect(&project.root) {
-        let mut tools: Vec<&str> = stack.tool_versions.keys().map(String::as_str).collect();
-        // Stack basics even when no version is pinned.
-        let implied = match stack.kind {
-            StackKind::Node => stack
-                .package_manager
-                .as_deref()
-                .into_iter()
-                .chain(["node"])
-                .collect(),
-            StackKind::Rust => vec!["rust"],
-            StackKind::Go => vec!["go"],
-            StackKind::Python => vec!["python"],
-            StackKind::Unknown => vec![],
-        };
-        for t in implied {
-            if !tools.contains(&t) {
-                tools.push(t);
-            }
+    match detect::detect(&project.root) {
+        Err(e) => {
+            let mut c = Check::new("stack", false);
+            c.found = Some(format!("{e:#}"));
+            c.fix = Some("fix the project file named above".into());
+            out.push(c);
         }
-        for t in tools {
-            if let Some(bin) = binary(t) {
-                let wanted = stack.tool_versions.get(t).map(String::as_str);
-                out.push(tool_check(t, bin, wanted, &format!("install {t}")));
+        Ok(stack) => {
+            let mut tools: Vec<&str> = stack.tool_versions.keys().map(String::as_str).collect();
+            // Stack basics even when no version is pinned.
+            let implied = match stack.kind {
+                StackKind::Node => stack
+                    .package_manager
+                    .as_deref()
+                    .into_iter()
+                    .chain(["node"])
+                    .collect(),
+                StackKind::Rust => vec!["rust"],
+                StackKind::Go => vec!["go"],
+                StackKind::Python => vec!["python"],
+                StackKind::Unknown => vec![],
+            };
+            for t in implied {
+                if !tools.contains(&t) {
+                    tools.push(t);
+                }
+            }
+            for t in tools {
+                if let Some(bin) = binary(t) {
+                    let wanted = stack.tool_versions.get(t).map(String::as_str);
+                    out.push(tool_check(t, bin, wanted, &format!("install {t}")));
+                }
             }
         }
     }

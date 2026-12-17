@@ -26,6 +26,8 @@ pub struct Stack {
     pub tool_versions: BTreeMap<String, String>,
 }
 
+const PACKAGE_MANAGERS: [&str; 4] = ["pnpm", "npm", "yarn", "bun"];
+
 fn read(root: &Path, name: &str) -> Option<String> {
     std::fs::read_to_string(root.join(name)).ok()
 }
@@ -67,8 +69,15 @@ pub fn detect(root: &Path) -> Result<Stack> {
                 }
             }
         }
-        // "pnpm@9.1.0" (corepack may append "+sha...").
-        let declared = v["packageManager"].as_str().and_then(|p| p.split_once('@'));
+        // "pnpm@9.1.0" (corepack may append "+sha..."). Only known managers are accepted: this
+        // name is later run as a program, and the file may come from an untrusted repo.
+        let declared = v["packageManager"]
+            .as_str()
+            .and_then(|p| p.split_once('@'))
+            .and_then(|(name, ver)| {
+                let known = PACKAGE_MANAGERS.iter().find(|k| **k == name)?;
+                Some((*known, ver))
+            });
         match declared {
             Some((name, ver)) => {
                 put(name, ver.split('+').next().unwrap_or(ver));
@@ -209,6 +218,28 @@ mod tests {
         let s = detect(d.path()).unwrap();
         assert_eq!(s.package_manager.as_deref(), Some("yarn"));
         assert_eq!(s.tool_versions["yarn"], "4.1.0");
+    }
+
+    #[test]
+    fn unknown_package_manager_is_ignored() {
+        for pm in [
+            "./evil@1",
+            "/usr/bin/evil@1",
+            "..\\evil@1",
+            "evil@1",
+            "pnpm",
+        ] {
+            let d = dir(&[
+                (
+                    "package.json",
+                    &serde_json::json!({ "packageManager": pm }).to_string(),
+                ),
+                ("yarn.lock", ""),
+            ]);
+            let s = detect(d.path()).unwrap();
+            assert_eq!(s.package_manager.as_deref(), Some("yarn"), "{pm}");
+            assert!(!s.tool_versions.keys().any(|k| k.contains("evil")), "{pm}");
+        }
     }
 
     #[test]

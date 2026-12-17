@@ -21,7 +21,7 @@ pub enum Stack {
 #[derive(Args)]
 pub struct Opts {
     /// Stack to scaffold (nextjs, rust, rust-lib)
-    #[arg(value_parser = parse_stack)]
+    #[arg(value_parser = StackParser)]
     pub stack: Stack,
     /// Directory to create the project in
     pub dir: PathBuf,
@@ -30,25 +30,41 @@ pub struct Opts {
     pub force: bool,
 }
 
-/// `start <url>` is a common slip for `clone <url>`; say so instead of listing stacks.
-fn parse_stack(s: &str) -> Result<Stack, String> {
-    if s.contains("://") || s.starts_with("git@") || s.ends_with(".git") {
-        return Err(format!(
-            "`{s}` looks like a git URL, did you mean `{} clone {s}`?",
-            crate::brand::BIN
-        ));
+/// The stack enum's parser, plus a hint when the argument is really a git URL.
+#[derive(Clone)]
+struct StackParser;
+
+impl clap::builder::TypedValueParser for StackParser {
+    type Value = Stack;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Stack, clap::Error> {
+        let inner = clap::builder::EnumValueParser::<Stack>::new();
+        inner.parse_ref(cmd, arg, value).map_err(|e| {
+            let s = value.to_string_lossy();
+            if s.contains("://") || s.starts_with("git@") || s.ends_with(".git") {
+                let msg = format!(
+                    "`{s}` looks like a git URL, did you mean `{} clone {s}`?",
+                    crate::brand::BIN
+                );
+                cmd.clone().error(clap::error::ErrorKind::InvalidValue, msg)
+            } else {
+                e
+            }
+        })
     }
-    Stack::from_str(s, true).map_err(|_| {
-        let names: Vec<_> = Stack::value_variants()
-            .iter()
-            .filter_map(|v| v.to_possible_value())
-            .map(|v| v.get_name().to_string())
-            .collect();
-        format!(
-            "unknown stack `{s}` (expected one of: {})",
-            names.join(", ")
-        )
-    })
+
+    fn possible_values(
+        &self,
+    ) -> Option<Box<dyn Iterator<Item = clap::builder::PossibleValue> + '_>> {
+        clap::builder::EnumValueParser::<Stack>::new()
+            .possible_values()
+            .map(|i| Box::new(i.collect::<Vec<_>>().into_iter()) as Box<_>)
+    }
 }
 
 pub fn run(_ctx: &Ctx, o: Opts) -> Result<()> {

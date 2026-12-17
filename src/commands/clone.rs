@@ -30,7 +30,13 @@ pub fn run(_ctx: &Ctx, repo: &str, dir: Option<PathBuf>, no_install: bool) -> Re
     if no_install {
         return Ok(());
     }
-    let stack = detect::detect(&target)?;
+    let stack = match detect::detect(&target) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("warning: skipping dependency install: {e:#}");
+            return Ok(());
+        }
+    };
     match (stack.kind, stack.package_manager) {
         (StackKind::Node, Some(pm)) => {
             eprintln!("Installing dependencies with {pm}...");

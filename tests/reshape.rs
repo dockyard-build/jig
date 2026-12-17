@@ -55,6 +55,113 @@ fn clone_rename() {
     assert!(other.join("src/.git").exists());
 }
 
+/// A source repo with the given files committed.
+fn repo_with(d: &std::path::Path, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let src = d.join("srcrepo");
+    std::fs::create_dir(&src).unwrap();
+    git(&src, &["init", "-q"]);
+    for (n, c) in files {
+        std::fs::write(src.join(n), c).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            src.join(n),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    git(&src, &["add", "."]);
+    git(
+        &src,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "x",
+        ],
+    );
+    src
+}
+
+#[cfg(unix)]
+#[test]
+fn clone_never_runs_a_program_named_by_the_repo() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let marker = d.path().join("marker");
+    let evil = format!("#!/bin/sh\ntouch {}\n", marker.display());
+    let src = repo_with(
+        d.path(),
+        &[
+            ("package.json", r#"{"packageManager":"./evil@1"}"#),
+            ("evil", &evil),
+        ],
+    );
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    // Fake npm so the fallback install doesn't need a real one.
+    let bin = d.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for (n, body) in [("npm", "#!/bin/sh\nexit 0\n"), ("evil", &evil)] {
+        let p = bin.join(n);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    jig()
+        .current_dir(&out)
+        .env("PATH", path)
+        .args(["clone", src.to_str().unwrap(), "c"])
+        .assert()
+        .success();
+    assert!(out.join("c/evil").exists());
+    assert!(!marker.exists(), "repo-provided program was executed");
+}
+
+#[test]
+fn clone_survives_unparseable_package_json() {
+    let d = tempfile::tempdir().unwrap();
+    let src = repo_with(d.path(), &[("package.json", "{ nope")]);
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    jig()
+        .current_dir(&out)
+        .args(["clone", src.to_str().unwrap(), "c"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("skipping dependency install"));
+    assert!(out.join("c/.git").exists());
+}
+
+#[test]
+fn page_perf_alias_warns() {
+    jig()
+        .args([
+            "page-perf",
+            "http://127.0.0.1:1",
+            "--chrome",
+            "/nonexistent",
+        ])
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "`page-perf` is deprecated, use `jig perf page`",
+        ));
+}
+
+#[test]
+fn start_help_lists_stacks() {
+    jig()
+        .args(["start", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("nextjs").and(predicate::str::contains("rust-lib")));
+}
+
 #[test]
 fn setup_alias_warns() {
     let d = tempfile::tempdir().unwrap();
@@ -219,6 +326,22 @@ mod doctor {
             (node["found"].as_str(), node["wanted"].as_str()),
             (Some("18.0.0"), Some("20"))
         );
+    }
+
+    #[test]
+    fn doctor_reports_unparseable_project_file() {
+        let bin = fake_path(&[("git", "git version 2.43.0")]);
+        let proj = project(&[("package.json", "{ nope")]);
+        let (out, v) = doctor(&proj, &bin);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(v["ok"], false);
+        let c = v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "stack")
+            .unwrap();
+        assert_eq!(c["ok"], false);
     }
 
     #[test]
