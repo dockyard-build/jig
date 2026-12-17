@@ -307,6 +307,8 @@ pub fn create_with(
         Ok(())
     })?;
 
+    // Allocated before setup so setup commands see PORT / JIG_PORT_*.
+    let port_env = ports::env(&ports::block_for(project, name)?);
     for c in &p.copies {
         copy_entry(&root, &p.dir, c)?;
     }
@@ -317,16 +319,17 @@ pub fn create_with(
         p.setup
     };
     for argv in &cmds {
-        run_setup(&p.dir, name, argv)?;
+        run_setup(&p.dir, name, argv, &port_env)?;
     }
     Ok(rec)
 }
 
-fn run_setup(dir: &Path, name: &str, argv: &[String]) -> Result<()> {
+fn run_setup(dir: &Path, name: &str, argv: &[String], env: &[(String, String)]) -> Result<()> {
     eprintln!("$ {}", shlex::try_join(argv.iter().map(String::as_str))?);
     let why = match Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(dir)
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdout(stderr_stdio())
         .status()
     {
@@ -581,7 +584,9 @@ pub fn remove_with(
         }
         Ok(())
     })?;
-    ports::release(project, &w.name)?;
+    if let Err(e) = ports::release(project, &w.name) {
+        eprintln!("warning: couldn't release port block: {e:#}");
+    }
     Ok(out)
 }
 

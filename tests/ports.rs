@@ -245,3 +245,24 @@ fn ports_lists_listeners_with_their_worktree() {
     assert_eq!(row["worktree"], ".");
     assert!(v["blocks"].is_array());
 }
+
+#[test]
+fn index_with_a_wildcard_listener_is_skipped() {
+    let fx = Fx::new(47_800, 10);
+    let _held = TcpListener::bind(("0.0.0.0", 47_803)).unwrap();
+    let b = fx.json(&["ports", "block"]);
+    assert_eq!(b["index"], 1);
+}
+
+#[test]
+fn block_past_the_last_port_is_rejected() {
+    let fx = Fx::new(65_530, 10);
+    let out = fx
+        .jig()
+        .args(["ports", "block", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["error"]["code"], "ports_exhausted");
+}

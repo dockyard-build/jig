@@ -41,7 +41,7 @@ pub fn run(ctx: &Ctx, opts: Opts) -> Result<()> {
     let project = paths::project(&std::env::current_dir()?)?;
     match opts.action {
         None => list(ctx, &project, opts.all),
-        Some(Action::Free { port, dry_run }) => free(ctx, port, dry_run),
+        Some(Action::Free { port, dry_run }) => free(ctx, &project, port, dry_run),
         Some(Action::Block { worktree: name }) => {
             let all = worktree::list(&project)?;
             let w = match name {
@@ -109,7 +109,7 @@ fn list(ctx: &Ctx, project: &paths::Project, all: bool) -> Result<()> {
     })
 }
 
-fn free(ctx: &Ctx, port: u32, dry_run: bool) -> Result<()> {
+fn free(ctx: &Ctx, project: &paths::Project, port: u32, dry_run: bool) -> Result<()> {
     let found: Vec<Listener> = ports::listeners()?
         .into_iter()
         .filter(|l| l.port == port)
@@ -117,11 +117,26 @@ fn free(ctx: &Ctx, port: u32, dry_run: bool) -> Result<()> {
     if found.is_empty() {
         return Err(JigError::new("no_listener", format!("nothing is listening on {port}")).into());
     }
-    let mut pids: Vec<u32> = found.iter().map(|l| l.pid).collect();
-    pids.sort_unstable();
-    pids.dedup();
+    let mut found = found;
+    found.sort_by_key(|l| l.pid);
+    found.dedup_by_key(|l| l.pid);
+    let pids: Vec<u32> = found.iter().map(|l| l.pid).collect();
+    let wts: Vec<_> = worktree::list(project)?
+        .iter()
+        .map(|w| (key(w), w.path.clone()))
+        .collect();
+    let blocks = ports::blocks(project)?;
     for l in &found {
-        eprintln!("{} (pid {}) on port {}", l.process, l.pid, l.port);
+        eprintln!(
+            "{} (pid {}) on port {}, cwd {}, worktree {}",
+            l.process,
+            l.pid,
+            l.port,
+            l.cwd
+                .as_ref()
+                .map_or("-".into(), |c| c.display().to_string()),
+            ports::owner(l, &wts, &blocks).unwrap_or("-")
+        );
     }
     for p in &pids {
         ports::check_killable(*p)?;
@@ -147,8 +162,8 @@ fn free(ctx: &Ctx, port: u32, dry_run: bool) -> Result<()> {
             anyhow::bail!("cancelled");
         }
     }
-    for p in &pids {
-        ports::kill(*p)?;
+    for l in &found {
+        ports::kill(l)?;
     }
     emit(ctx, &json!({ "killed": pids }), || {
         format!("stopped {} process(es)\n", pids.len())

@@ -69,12 +69,16 @@ fn settings(project: &Project) -> Result<(u32, u32)> {
 }
 
 fn make(base: u32, size: u32, index: u32) -> Result<Block> {
+    let start = index.checked_mul(size).and_then(|o| base.checked_add(o));
     let b = Block {
         index,
-        base: base + index * size,
+        base: start.unwrap_or(u32::MAX),
         size,
     };
-    if b.base + size > 65_536 {
+    if start
+        .and_then(|s| s.checked_add(size))
+        .is_none_or(|end| end > 65_536)
+    {
         return Err(JigError::new("ports_exhausted", "no free port blocks left")
             .with_hint("lower ports.base or ports.block_size")
             .into());
@@ -82,10 +86,21 @@ fn make(base: u32, size: u32, index: u32) -> Result<Block> {
     Ok(b)
 }
 
-/// Best-effort: every port in the block can be bound right now.
-fn is_free(b: &Block) -> bool {
-    (b.base..b.base + b.size)
-        .all(|p| u16::try_from(p).is_ok_and(|p| TcpListener::bind(("127.0.0.1", p)).is_ok()))
+/// Best-effort: no known listener is in the block and every port can be bound on loopback,
+/// the wildcard address and (where available) IPv6. `busy` is the set of listening ports.
+fn is_free(b: &Block, busy: &BTreeSet<u32>) -> bool {
+    (b.base..b.base + b.size).all(|p| {
+        let Ok(port) = u16::try_from(p) else {
+            return false;
+        };
+        !busy.contains(&p)
+            && TcpListener::bind(("127.0.0.1", port)).is_ok()
+            && TcpListener::bind(("0.0.0.0", port)).is_ok()
+            // No IPv6 on this host is fine; only "in use" counts.
+            && TcpListener::bind(("::", port))
+                .err()
+                .is_none_or(|e| e.kind() != std::io::ErrorKind::AddrInUse)
+    })
 }
 
 /// The block for `worktree`: the existing one, else the lowest free index whose ports are all unused.
@@ -100,9 +115,15 @@ pub fn block_for(project: &Project, worktree: &str) -> Result<Block> {
             return make(base, size, e.index);
         }
         let used: BTreeSet<u32> = v.iter().map(|e| e.index).collect();
+        // ponytail: lsof runs under the state lock, once per allocation.
+        let busy: BTreeSet<u32> = listeners()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|l| l.port)
+            .collect();
         for index in (0..).filter(|i| !used.contains(i)) {
             let b = make(base, size, index)?;
-            if is_free(&b) {
+            if is_free(&b, &busy) {
                 v.push(Entry {
                     trust_key: key.clone(),
                     worktree: worktree.to_string(),
@@ -313,18 +334,59 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|s| s.trim_start().starts_with('Z'))
 }
 
-/// SIGTERM the pid (only that process), wait up to 3s, then SIGKILL.
-pub fn kill(pid: u32) -> Result<()> {
+/// What a failed `kill` meant: the process was already gone, or we couldn't signal it.
+enum Sent {
+    Ok,
+    Gone,
+    Failed(String),
+}
+
+fn classify_kill(ok: bool, stderr: &str) -> Sent {
+    let msg = stderr.trim();
+    if ok {
+        Sent::Ok
+    } else if msg.to_lowercase().contains("no such process") {
+        Sent::Gone
+    } else {
+        Sent::Failed(msg.to_string())
+    }
+}
+
+fn send(sig: &str, pid: u32) -> Result<Sent> {
+    let o = Command::new("kill")
+        .args([sig, &pid.to_string()])
+        .env("LC_ALL", "C")
+        .output()?;
+    Ok(classify_kill(
+        o.status.success(),
+        &String::from_utf8_lossy(&o.stderr),
+    ))
+}
+
+fn kill_failed(pid: u32, why: &str) -> anyhow::Error {
+    JigError::new("kill_failed", format!("couldn't stop pid {pid}: {why}")).into()
+}
+
+/// Does this process (same pid and name) still listen on the port? Guards against pid reuse.
+fn holds(l: &Listener) -> bool {
+    listeners().is_ok_and(|all| {
+        all.iter()
+            .any(|x| x.pid == l.pid && x.port == l.port && x.process == l.process)
+    })
+}
+
+/// SIGTERM the listener's pid (only that process), wait up to 3s, then SIGKILL. The pid is only
+/// signalled while it still holds the port under the same name; fails if it's still alive after.
+pub fn kill(l: &Listener) -> Result<()> {
+    let pid = l.pid;
     check_killable(pid)?;
-    let send = |sig: &str| {
-        Command::new("kill")
-            .args([sig, &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    if !send("-TERM") && alive(pid) {
-        return Err(JigError::new("kill_failed", format!("couldn't signal pid {pid}")).into());
+    if !holds(l) {
+        return Ok(()); // already gone, or the pid now belongs to something else
+    }
+    match send("-TERM", pid)? {
+        Sent::Gone => return Ok(()),
+        Sent::Failed(m) => return Err(kill_failed(pid, &m)),
+        Sent::Ok => {}
     }
     for _ in 0..30 {
         if !alive(pid) {
@@ -332,8 +394,28 @@ pub fn kill(pid: u32) -> Result<()> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    send("-KILL");
-    Ok(())
+    if !holds(l) {
+        return if alive(pid) {
+            Err(kill_failed(
+                pid,
+                "still running after SIGTERM, but it released the port",
+            ))
+        } else {
+            Ok(())
+        };
+    }
+    match send("-KILL", pid)? {
+        Sent::Gone => return Ok(()),
+        Sent::Failed(m) => return Err(kill_failed(pid, &m)),
+        Sent::Ok => {}
+    }
+    for _ in 0..10 {
+        if !alive(pid) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(kill_failed(pid, "still running after SIGKILL"))
 }
 
 #[cfg(test)]
@@ -420,6 +502,19 @@ mod tests {
             Some("b")
         );
         assert_eq!(owner(&l(9, None), &wts, &blocks), None);
+    }
+
+    #[test]
+    fn classifies_kill_results() {
+        assert!(matches!(classify_kill(true, ""), Sent::Ok));
+        assert!(matches!(
+            classify_kill(false, "kill: 5: No such process"),
+            Sent::Gone
+        ));
+        assert!(matches!(
+            classify_kill(false, "kill: 1: Operation not permitted"),
+            Sent::Failed(m) if m.contains("not permitted")
+        ));
     }
 
     #[test]

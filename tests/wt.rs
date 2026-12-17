@@ -490,3 +490,21 @@ fn ls_survives_a_deleted_worktree_dir() {
         .unwrap();
     assert!(g["dirty"].is_null());
 }
+
+#[test]
+fn setup_sees_the_port_block_env() {
+    let fx = Fx::new(Some(
+        "worktree.setup = [\"sh -c 'echo $PORT $JIG_PORT_1 > ports.out'\"]\n",
+    ));
+    fs::write(
+        fx.tmp.path().join("config.toml"),
+        "[ports]\nbase = 47900\nblock_size = 5\n",
+    )
+    .unwrap();
+    fx.jig().args(["trust", "--yes"]).assert().success();
+    fx.jig().args(["wt", "new", "p"]).assert().success();
+    assert_eq!(
+        fs::read_to_string(fx.wt_dir("p").join("ports.out")).unwrap(),
+        "47900 47901\n"
+    );
+}
