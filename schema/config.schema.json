@@ -4,6 +4,13 @@
   "description": "Settings for jig. Global file: ~/.config/jig/config.toml ($JIG_CONFIG). A project jig.toml overrides global values, except keys that name a program (editor, *.cmd), which are read from the global file only. Environment variables JIG_<KEY> (dots as underscores) override both.",
   "type": "object",
   "properties": {
+    "ports": {
+      "type": "object",
+      "properties": {
+        "base": { "type": "integer", "minimum": 1, "description": "First port of the first worktree port block (default 4000)." },
+        "block_size": { "type": "integer", "minimum": 1, "description": "Ports per worktree block (default 10)." }
+      }
+    },
     "editor": {
       "type": "string",
       "description": "Command used by `jig open` and `jig config edit`. Global file only."

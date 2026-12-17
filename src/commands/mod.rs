@@ -8,6 +8,7 @@ pub mod gh;
 pub mod open;
 pub mod perf;
 pub mod plugin;
+pub mod ports;
 pub mod provider;
 pub mod save;
 pub mod shell;

@@ -6,6 +6,7 @@ use crate::commands::shell::cd_into;
 use crate::config::Config;
 use crate::output::{Ctx, emit};
 use crate::paths::{self, Project};
+use crate::ports;
 use crate::worktree;
 
 #[derive(Subcommand)]
@@ -91,8 +92,14 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 });
             }
             let rec = worktree::create_with(ctx, &project, &name, from.as_deref(), !no_setup)?;
+            let block = ports::block_for(&project, &name)?;
             let mut v = serde_json::to_value(&rec)?;
             v["name"] = json!(name);
+            v["ports"] = json!(block);
+            // Stdout stays the bare path (`cd $(jig wt new x)`); the block goes to stderr.
+            if !ctx.json {
+                eprintln!("ports: {}", block.range());
+            }
             emit(ctx, &v, || format!("{}\n", rec.path.display()))?;
             cd_into(&rec.path)
         }
@@ -102,7 +109,7 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 all.iter()
                     .map(|w| {
                         format!(
-                            "{}{}\t{}\t{}\t{}\t{}\n",
+                            "{}{}\t{}\t{}\t{}\t{}\t{}\n",
                             w.name,
                             if w.managed { "" } else { " (unmanaged)" },
                             w.branch.as_deref().unwrap_or("(detached)"),
@@ -115,6 +122,7 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                                 (Some(a), Some(b)) => format!("+{a}/-{b}"),
                                 _ => "-".into(),
                             },
+                            w.ports.map_or_else(|| "-".into(), |b| b.range()),
                             w.path.display()
                         )
                     })

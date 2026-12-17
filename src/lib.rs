@@ -7,6 +7,7 @@ pub mod git;
 pub mod output;
 pub mod paths;
 pub mod plugins;
+pub mod ports;
 pub mod providers;
 pub mod state;
 pub mod trust;

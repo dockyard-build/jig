@@ -15,6 +15,7 @@ use crate::detect::{self, StackKind};
 use crate::git;
 use crate::output::{Ctx, JigError};
 use crate::paths::Project;
+use crate::ports::{self, Block};
 use crate::util::git as run_git;
 use crate::{brand, state, trust};
 
@@ -47,7 +48,7 @@ pub struct WorktreeInfo {
     pub managed: bool,
     pub main: bool,
     /// Filled in by the ports feature.
-    pub ports: Option<Value>,
+    pub ports: Option<Block>,
     /// Filled in by the agents feature.
     pub agent: Option<Value>,
 }
@@ -420,6 +421,10 @@ pub fn list(project: &Project) -> Result<Vec<WorktreeInfo>> {
     let by_path: BTreeMap<PathBuf, &String> =
         reg.iter().map(|(n, r)| (canon(&r.path), n)).collect();
     let base = git::base_branch(&root).ok();
+    let blocks = ports::blocks(project).unwrap_or_else(|e| {
+        eprintln!("warning: port blocks: {e:#}");
+        Vec::new()
+    });
     let mut out = Vec::new();
     for (i, w) in git::worktree_list(&root)?.into_iter().enumerate() {
         let path = canon(&w.path);
@@ -441,6 +446,11 @@ pub fn list(project: &Project) -> Result<Vec<WorktreeInfo>> {
                 .unzip(),
             _ => (None, None),
         };
+        let port_key = if i == 0 {
+            ".".to_string()
+        } else {
+            name.clone()
+        };
         out.push(WorktreeInfo {
             name,
             dirty: if exists {
@@ -457,7 +467,7 @@ pub fn list(project: &Project) -> Result<Vec<WorktreeInfo>> {
             behind,
             managed: managed.is_some(),
             main: i == 0,
-            ports: None,
+            ports: blocks.iter().find(|(n, _)| *n == port_key).map(|(_, b)| *b),
             agent: None,
         });
     }
@@ -571,6 +581,7 @@ pub fn remove_with(
         }
         Ok(())
     })?;
+    ports::release(project, &w.name)?;
     Ok(out)
 }
 
@@ -589,6 +600,9 @@ pub fn prune(project: &Project, dry_run: bool) -> Result<Vec<String>> {
             }
             Ok(())
         })?;
+        for n in &gone {
+            ports::release(project, n)?;
+        }
     }
     Ok(gone)
 }

@@ -8,8 +8,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    branch, clean, clone, config, deploy, doctor, gh, open, perf, plugin, provider, save, shell,
-    start, status, sync, trust, wt,
+    branch, clean, clone, config, deploy, doctor, gh, open, perf, plugin, ports, provider, save,
+    shell, start, status, sync, trust, wt,
 };
 
 #[derive(Parser)]
@@ -151,6 +151,9 @@ pub enum Commands {
         action: wt::Action,
     },
 
+    /// Show what is listening, free a port, or show a worktree's port block
+    Ports(ports::Opts),
+
     /// Push the branch and open a pull request (needs `gh`)
     Pr(gh::PrOpts),
 
@@ -216,6 +219,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::Pull => sync::pull(ctx),
         Commands::Branch { action } => branch::run(ctx, action),
         Commands::Wt { action } => wt::run(ctx, action),
+        Commands::Ports(o) => ports::run(ctx, o),
         Commands::Pr(o) => gh::pr(ctx, o),
         Commands::Prs => gh::prs(ctx),
         Commands::Completions { shell } => {
