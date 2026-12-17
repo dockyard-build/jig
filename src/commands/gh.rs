@@ -56,10 +56,19 @@ pub fn pr(ctx: &Ctx, o: PrOpts) -> Result<()> {
     eprintln!("pushing {branch}");
     run_git(&["push", "-u", "origin", &branch], &root)?;
     let open = [
-        "pr", "list", "--head", &branch, "--state", "open", "--json", "url", "--jq", ".[0].url",
+        "pr",
+        "list",
+        "--head",
+        &branch,
+        "--state",
+        "open",
+        "--json",
+        "url",
+        "--jq",
+        ".[0].url // empty",
     ];
     if let Ok(url) = git::gh(&root, &open) {
-        if !url.is_empty() {
+        if !url.is_empty() && url != "null" {
             return emit(ctx, &json!({"url": url, "created": false}), || {
                 format!("{url}\n")
             });
@@ -208,8 +217,10 @@ pub fn ci(ctx: &Ctx, target: Option<String>) -> Result<ExitCode> {
     git::require_gh()?;
     let target = match target {
         Some(t) if t.contains("://") => match t.split("/pull/").nth(1) {
-            Some(rest) => Some(rest.chars().take_while(char::is_ascii_digit).collect()),
-            None => {
+            Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => {
+                Some(rest.chars().take_while(char::is_ascii_digit).collect())
+            }
+            _ => {
                 return Err(JigError::new("usage", format!("`{t}` is not a PR URL"))
                     .with_hint("pass a PR number, a PR URL or a branch name")
                     .into());

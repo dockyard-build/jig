@@ -536,6 +536,12 @@ fn ci_treats_cancelled_as_failed_and_accepts_pr_urls() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
+    let out = jig(&fx.work)
+        .env("PATH", bin.path())
+        .args(["ci", "https://github.com/o/r/pull/abc"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
 }
 
 #[test]
@@ -566,7 +572,7 @@ fn pr_pushes_and_creates() {
     git(&fx.work, &["switch", "-q", "-c", "feature"]);
     commit_file(&fx.work, "x.txt", "x\n");
     let (bin, log) = fake_bin(Some(
-        r#"case "$1 $2" in "pr list") echo "";; "pr create") echo "https://github.com/o/r/pull/7";; esac"#,
+        r#"case "$1 $2" in "pr list") echo null;; "pr create") echo "https://github.com/o/r/pull/7";; esac"#,
     ));
     let out = jig(&fx.work)
         .env("PATH", bin.path())

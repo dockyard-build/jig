@@ -87,13 +87,14 @@ fn clean(ctx: &Ctx, root: &std::path::Path, dry_run: bool) -> Result<()> {
     let base = git::base_branch(root)?;
     let current = git::current_branch(root)?;
     let gh = git::gh_available();
+    let base_tip = git::rev_parse(root, &format!("refs/heads/{base}"))?;
     let (mut doomed, mut kept) = (Vec::new(), Vec::new());
     for b in git::local_branches(root)? {
         if b == base || Some(&b) == current.as_ref() {
             continue;
         }
-        let tip = git::rev_parse(root, &b)?;
-        if tip == git::rev_parse(root, &base)? {
+        let tip = git::rev_parse(root, &format!("refs/heads/{b}"))?;
+        if tip == base_tip {
             continue; // no commits of its own, not merged work
         }
         if git::is_merged(root, &b, &base)? {
