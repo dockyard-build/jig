@@ -1,0 +1,162 @@
+//! Trust for project-defined commands: a cloned repo's jig.toml may only run code you've approved.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
+
+use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+
+use crate::brand;
+use crate::output::{Ctx, JigError, hint};
+use crate::paths::Project;
+use crate::state;
+
+/// Top-level keys of the project file whose contents can execute.
+pub const COMMAND_KEYS: &[&str] = &[
+    "run",
+    "check",
+    "build",
+    "test",
+    "worktree",
+    "providers",
+    "hooks",
+];
+
+const STORE: &str = "trust";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustStatus {
+    NotNeeded,
+    Trusted,
+    Untrusted { commands: Vec<String> },
+    Changed { commands: Vec<String> },
+}
+
+fn command_table(project_toml: &toml::Table) -> toml::Table {
+    COMMAND_KEYS
+        .iter()
+        .filter_map(|k| project_toml.get(*k).map(|v| (k.to_string(), v.clone())))
+        .collect()
+}
+
+/// sha256 hex of the canonical JSON of the command-bearing entries; empty when there are none.
+pub fn fingerprint(project_toml: &toml::Table) -> String {
+    let t = command_table(project_toml);
+    if t.is_empty() {
+        return String::new();
+    }
+    // serde_json maps and toml tables are both key-sorted, so this is canonical.
+    let json = serde_json::to_string(&t).expect("toml table serialises to JSON");
+    Sha256::digest(json.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Each command-bearing key with its value, rendered as TOML.
+pub fn command_lines(project_toml: &toml::Table) -> Vec<String> {
+    command_table(project_toml)
+        .into_iter()
+        .map(|(k, v)| {
+            let one: toml::Table = [(k, v)].into_iter().collect();
+            toml::to_string(&one)
+                .unwrap_or_default()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+pub fn load_toml(project: &Project) -> Result<toml::Table> {
+    let Some(path) = &project.config else {
+        return Ok(toml::Table::new());
+    };
+    let s = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    toml::from_str(&s).with_context(|| format!("parsing {}", path.display()))
+}
+
+fn stored(project: &Project) -> Result<Option<String>> {
+    let mut m: BTreeMap<String, String> = state::read(STORE)?;
+    Ok(m.remove(&project.trust_key()))
+}
+
+pub fn status(project: &Project) -> Result<TrustStatus> {
+    let t = load_toml(project)?;
+    let fp = fingerprint(&t);
+    if fp.is_empty() {
+        return Ok(TrustStatus::NotNeeded);
+    }
+    Ok(match stored(project)? {
+        Some(s) if s == fp => TrustStatus::Trusted,
+        Some(_) => TrustStatus::Changed {
+            commands: command_lines(&t),
+        },
+        None => TrustStatus::Untrusted {
+            commands: command_lines(&t),
+        },
+    })
+}
+
+/// Record the project's current commands as trusted.
+pub fn record(project: &Project) -> Result<()> {
+    let fp = fingerprint(&load_toml(project)?);
+    state::update(STORE, |m: &mut BTreeMap<String, String>| {
+        m.insert(project.trust_key(), fp);
+        Ok(())
+    })
+}
+
+/// Forget trust for the project; true if there was something to forget.
+pub fn revoke(project: &Project) -> Result<bool> {
+    state::update(STORE, |m: &mut BTreeMap<String, String>| {
+        Ok(m.remove(&project.trust_key()).is_some())
+    })
+}
+
+pub fn untrusted_error() -> anyhow::Error {
+    hint(
+        JigError::new(
+            "untrusted",
+            format!(
+                "{} defines commands you haven't trusted",
+                brand::PROJECT_FILE
+            ),
+        )
+        .into(),
+        format!(
+            "review them, then run `{} trust` (or `{} trust --yes`)",
+            brand::BIN,
+            brand::BIN
+        ),
+    )
+}
+
+/// Ask on stderr; true on yes.
+pub fn confirm(commands: &[String]) -> Result<bool> {
+    eprintln!("{} defines these commands:\n", brand::PROJECT_FILE);
+    for c in commands {
+        eprintln!("{c}\n");
+    }
+    eprint!("Trust these commands? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+}
+
+/// Gate for anything that runs project-defined commands.
+pub fn require(ctx: &Ctx, project: &Project) -> Result<()> {
+    match status(project)? {
+        TrustStatus::NotNeeded | TrustStatus::Trusted => Ok(()),
+        TrustStatus::Untrusted { commands } | TrustStatus::Changed { commands } => {
+            if !ctx.interactive {
+                return Err(untrusted_error());
+            }
+            if confirm(&commands)? {
+                record(project)
+            } else {
+                Err(untrusted_error())
+            }
+        }
+    }
+}

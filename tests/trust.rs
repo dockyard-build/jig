@@ -1,0 +1,146 @@
+use std::path::Path;
+use std::process::Command;
+use std::sync::Once;
+
+use jig::output::{Ctx, JigError};
+use jig::paths::project;
+use jig::trust::{self, TrustStatus};
+
+fn state() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let d = tempfile::tempdir().unwrap().keep();
+        // SAFETY: set once before any test reads it; each test uses its own project key.
+        unsafe { std::env::set_var("JIG_STATE_DIR", d) };
+    });
+}
+
+fn ctx(interactive: bool) -> Ctx {
+    Ctx {
+        json: false,
+        yes: false,
+        verbose: 0,
+        color: false,
+        interactive,
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+fn repo(toml: &str) -> tempfile::TempDir {
+    state();
+    let d = tempfile::tempdir().unwrap();
+    git(d.path(), &["init", "-q"]);
+    std::fs::write(d.path().join("jig.toml"), toml).unwrap();
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-qm", "x"]);
+    d
+}
+
+#[test]
+fn no_commands_means_not_needed() {
+    let d = repo("editor = \"vim\"\n");
+    let p = project(d.path()).unwrap();
+    assert_eq!(trust::status(&p).unwrap(), TrustStatus::NotNeeded);
+    trust::require(&ctx(false), &p).unwrap();
+    assert_eq!(trust::fingerprint(&toml::Table::new()), "");
+}
+
+#[test]
+fn trust_then_change_reprompts() {
+    let d = repo("[run]\ndev = \"npm run dev\"\n");
+    let p = project(d.path()).unwrap();
+    assert!(matches!(
+        trust::status(&p).unwrap(),
+        TrustStatus::Untrusted { .. }
+    ));
+    trust::record(&p).unwrap();
+    assert_eq!(trust::status(&p).unwrap(), TrustStatus::Trusted);
+    trust::require(&ctx(false), &p).unwrap();
+    std::fs::write(d.path().join("jig.toml"), "[run]\ndev = \"rm -rf ~\"\n").unwrap();
+    assert!(matches!(
+        trust::status(&p).unwrap(),
+        TrustStatus::Changed { .. }
+    ));
+    assert!(trust::revoke(&p).unwrap());
+    assert!(!trust::revoke(&p).unwrap());
+}
+
+#[test]
+fn worktree_shares_trust() {
+    let d = repo("[run]\ndev = \"npm run dev\"\n");
+    let wt = d.path().join("wt");
+    git(
+        d.path(),
+        &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "w"],
+    );
+    let main = project(d.path()).unwrap();
+    let other = project(&wt).unwrap();
+    assert_ne!(main.root, other.root);
+    trust::record(&main).unwrap();
+    assert_eq!(trust::status(&other).unwrap(), TrustStatus::Trusted);
+}
+
+#[test]
+fn non_tty_require_fails_with_hint() {
+    let d = repo("[hooks]\npre = \"echo hi\"\n");
+    let p = project(d.path()).unwrap();
+    let err = trust::require(&ctx(false), &p).unwrap_err();
+    let e = err.downcast_ref::<JigError>().unwrap();
+    assert!(e.hint.as_ref().unwrap().contains("jig trust"));
+}
+
+#[test]
+fn fingerprint_ignores_other_keys_and_order() {
+    let a: toml::Table = toml::from_str("editor = \"a\"\n[run]\nx = \"1\"\ny = \"2\"\n").unwrap();
+    let b: toml::Table = toml::from_str("[run]\ny = \"2\"\nx = \"1\"\n").unwrap();
+    assert_eq!(trust::fingerprint(&a), trust::fingerprint(&b));
+}
+
+#[test]
+fn cli_json_and_yes() {
+    let d = repo("[run]\ndev = \"npm run dev\"\n");
+    let s = tempfile::tempdir().unwrap();
+    let jig = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_jig"))
+            .current_dir(d.path())
+            .env("JIG_STATE_DIR", s.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let o = jig(&["--json", "trust"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stdout).contains("jig trust --yes"));
+    let o = jig(&["--json", "--yes", "trust"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["trusted"], true);
+    assert!(v["commands"][0].as_str().unwrap().contains("npm run dev"));
+    let o = jig(&["--json", "trust", "--revoke"]);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()["revoked"],
+        true
+    );
+    let o = jig(&["--json", "trust", "--revoke"]);
+    assert!(o.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()["revoked"],
+        false
+    );
+}

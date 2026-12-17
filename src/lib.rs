@@ -5,4 +5,5 @@ pub mod config;
 pub mod output;
 pub mod paths;
 pub mod state;
+pub mod trust;
 pub mod util;

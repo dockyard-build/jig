@@ -7,3 +7,4 @@ pub mod setup;
 pub mod shell;
 pub mod start;
 pub mod test_perf;
+pub mod trust;

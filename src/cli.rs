@@ -5,7 +5,9 @@ use crate::output::Ctx;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
-use crate::commands::{clean, config, deploy, open, page_perf, setup, shell, start, test_perf};
+use crate::commands::{
+    clean, config, deploy, open, page_perf, setup, shell, start, test_perf, trust,
+};
 
 #[derive(Parser)]
 #[command(name = crate::brand::BIN, version, about = "Run your dev life from the terminal")]
@@ -103,6 +105,9 @@ pub enum Commands {
         action: config::Action,
     },
 
+    /// Review and approve the commands this project's jig.toml defines
+    Trust(trust::Opts),
+
     /// Load test a URL with a built-in HTTP load generator
     TestPerf {
         /// URL to test (https:// is assumed if no scheme is given)
@@ -173,6 +178,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             args,
         } => deploy::run(ctx, provider, prod, &args),
         Commands::Config { action } => config::run(ctx, action),
+        Commands::Trust(opts) => trust::run(ctx, opts),
         Commands::TestPerf {
             url,
             duration,
