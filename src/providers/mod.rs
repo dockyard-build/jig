@@ -2,6 +2,7 @@
 //! toolchain). A provider is a built-in, a TOML command template, or a `jig-provider-<kind>-<name>`
 //! executable speaking the JSON protocol in docs/protocol.md.
 
+pub mod builtin;
 pub mod exec;
 pub mod template;
 
@@ -132,7 +133,7 @@ impl Origin {
 
 /// Providers compiled into jig. Built-in providers register here.
 fn builtins() -> Vec<Box<dyn Provider>> {
-    Vec::new()
+    builtin::all()
 }
 
 /// The error for something that isn't an op of the provider.

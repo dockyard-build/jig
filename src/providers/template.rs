@@ -162,6 +162,45 @@ fn env_name(var: &str) -> String {
 }
 
 impl Template {
+    /// The command `op` would run, after substitution (`sh -c …` for `{ sh = … }` ops).
+    pub fn plan(&self, req: &Request) -> Result<Vec<String>> {
+        let spec = self
+            .ops
+            .get(&req.op)
+            .ok_or_else(|| unsupported(self.kind, &self.name, &req.op))?;
+        let bad = || {
+            anyhow!(
+                "{} must be a string, an array of strings or {{ sh = \"…\" }}",
+                self.what(&req.op)
+            )
+        };
+        match spec {
+            toml::Value::String(s) => {
+                let parts = shlex::split(s).with_context(|| {
+                    format!("{}: unbalanced quotes in `{s}`", self.what(&req.op))
+                })?;
+                expand(&parts, req)
+            }
+            toml::Value::Array(a) => {
+                let parts: Vec<String> = a
+                    .iter()
+                    .map(|v| v.as_str().map(String::from))
+                    .collect::<Option<_>>()
+                    .ok_or_else(bad)?;
+                expand(&parts, req)
+            }
+            toml::Value::Table(t) => match (t.get("sh").and_then(|v| v.as_str()), t.len()) {
+                (Some(script), 1) => {
+                    let mut argv = vec!["sh".into(), "-c".into(), script.into(), "sh".into()];
+                    argv.extend(args(req)?);
+                    Ok(argv)
+                }
+                _ => Err(bad()),
+            },
+            _ => Err(bad()),
+        }
+    }
+
     fn what(&self, op: &str) -> String {
         format!("{} provider `{}` op `{op}`", self.kind, self.name)
     }
@@ -232,37 +271,17 @@ impl Provider for Template {
     }
 
     fn call(&self, req: &Request) -> Result<Value> {
-        let spec = self
+        if let Some(script) = self
             .ops
             .get(&req.op)
-            .ok_or_else(|| unsupported(self.kind, &self.name, &req.op))?;
-        let bad = || {
-            anyhow!(
-                "{} must be a string, an array of strings or {{ sh = \"…\" }}",
-                self.what(&req.op)
-            )
-        };
-        match spec {
-            toml::Value::String(s) => {
-                let parts = shlex::split(s).with_context(|| {
-                    format!("{}: unbalanced quotes in `{s}`", self.what(&req.op))
-                })?;
-                self.run_argv(expand(&parts, req)?, req)
-            }
-            toml::Value::Array(a) => {
-                let parts: Vec<String> = a
-                    .iter()
-                    .map(|v| v.as_str().map(String::from))
-                    .collect::<Option<_>>()
-                    .ok_or_else(bad)?;
-                self.run_argv(expand(&parts, req)?, req)
-            }
-            toml::Value::Table(t) => match (t.get("sh").and_then(|v| v.as_str()), t.len()) {
-                (Some(script), 1) => self.run_sh(script, req),
-                _ => Err(bad()),
-            },
-            _ => Err(bad()),
+            .and_then(|v| v.as_table())
+            .and_then(|t| t.get("sh"))
+            .and_then(|v| v.as_str())
+        {
+            self.plan(req)?; // validates the shape
+            return self.run_sh(script, req);
         }
+        self.run_argv(self.plan(req)?, req)
     }
 }
 

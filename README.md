@@ -43,7 +43,7 @@ jig clean --dry-run
 | `setup <nextjs\|rust\|rust-lib> <dir> [--force]` | Scaffold a project (refuses a non-empty dir without `--force`) |
 | `open [path]` | Open in config `editor`, else `$VISUAL`, `$EDITOR`, else `code` |
 | `clean [--dry-run] [-y]` | Remove node_modules, target, .next, dist, build, .turbo, .svelte-kit, .parcel-cache, coverage and .DS_Store files from the current directory |
-| `deploy [--provider P] [--prod] [-- args]` | Deploy with `vercel` or `netlify` (config `deploy.provider`, default vercel) |
+| `deploy [--provider P] [--env E] [--prod] [--dry-run] [-- args]`, `deploy status\|logs [target]\|rollback [target]` | Deploy with a provider: built-in `vercel`, `netlify`, `fly`, or your own (config `deploy.provider`) |
 | `config get\|set\|unset\|list\|path` | Manage settings (dotted keys, e.g. `deploy.provider`) |
 | `test-perf <url> [-d 10s] [-c 50] [--timeout 10s] [--live] [--json] [-o file]` | Load test: RPS, latency p50/p90/p99/max, status codes, errors, throughput |
 | `page-perf <url> [--chrome path] [--json] [--save file]` | TTFB, DOMContentLoaded, load, LCP, CLS, page weight by resource type |
@@ -58,7 +58,7 @@ Global settings live in `<config dir>/jig/config.toml` (`~/Library/Application S
 | Key | Used by |
 |-----|---------|
 | `editor` | `open` (global config only; a project `jig.toml` cannot set it) |
-| `deploy.provider` | `deploy` (`vercel` or `netlify`; anything else is rejected) |
+| `deploy.provider` | `deploy` (a built-in, global, trusted-project or installed provider; anything else is rejected) |
 
 ## Development
 

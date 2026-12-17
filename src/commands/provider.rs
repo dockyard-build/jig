@@ -166,7 +166,7 @@ fn call(
             serde_json::to_string_pretty(&result).unwrap_or_default()
         )
     })?;
-    let template = matches!(origin, Origin::Global | Origin::Project);
+    let template = !matches!(origin, Origin::Executable(_));
     let code = result.get("exit_code");
     if template && !dry_run && code != Some(&json!(0)) {
         if !ctx.json {

@@ -89,18 +89,8 @@ pub enum Commands {
         dry_run: bool,
     },
 
-    /// Deploy the current project with the configured provider (vercel or netlify)
-    Deploy {
-        /// Provider to use; overrides config `deploy.provider` (default: vercel)
-        #[arg(long)]
-        provider: Option<String>,
-        /// Deploy to production
-        #[arg(long)]
-        prod: bool,
-        /// Extra arguments passed to the provider CLI (after `--`)
-        #[arg(last = true)]
-        args: Vec<String>,
-    },
+    /// Deploy the current project with a provider (vercel, netlify, fly or your own)
+    Deploy(deploy::Opts),
 
     /// Read and write settings (global: <config dir>/jig/config.toml, or $JIG_CONFIG)
     Config {
@@ -209,11 +199,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::Setup { stack, dir, force } => setup::run(ctx, stack, &dir, force),
         Commands::Open { path } => open::run(ctx, &path),
         Commands::Clean { dry_run } => clean::run(ctx, dry_run),
-        Commands::Deploy {
-            provider,
-            prod,
-            args,
-        } => deploy::run(ctx, provider, prod, &args),
+        Commands::Deploy(opts) => deploy::run(ctx, opts),
         Commands::Config { action } => config::run(ctx, action),
         Commands::Trust(opts) => trust::run(ctx, opts),
         Commands::TestPerf {
