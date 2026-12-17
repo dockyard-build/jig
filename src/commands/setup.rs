@@ -4,8 +4,9 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 
-use super::{run_cmd, shell};
+use super::shell;
 use crate::output::Ctx;
+use crate::util::run_cmd;
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Stack {

@@ -14,8 +14,8 @@ use ratatui::prelude::*;
 use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph};
 use serde::Serialize;
 
-use super::{human_bytes, with_scheme, write_report};
 use crate::output::{Ctx, emit};
+use crate::util::{human_bytes, with_scheme, write_report};
 
 pub struct Options {
     pub url: String,

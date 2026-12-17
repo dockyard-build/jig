@@ -3,8 +3,9 @@ use std::process::Command;
 
 use anyhow::{Result, bail};
 
-use super::{run_cmd, shell};
+use super::shell;
 use crate::output::Ctx;
+use crate::util::run_cmd;
 
 pub fn run(_ctx: &Ctx, repo: &str, no_install: bool) -> Result<()> {
     let name = repo_dir_name(repo)?;

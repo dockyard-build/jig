@@ -108,13 +108,13 @@ pub enum Commands {
         /// URL to test (https:// is assumed if no scheme is given)
         url: String,
         /// How long to run, e.g. 10s, 1m
-        #[arg(short, long, default_value = "10s", value_parser = crate::commands::parse_duration)]
+        #[arg(short, long, default_value = "10s", value_parser = crate::util::parse_duration)]
         duration: Duration,
         /// Number of concurrent connections
         #[arg(short, long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
         connections: u32,
         /// Per-request timeout, e.g. 5s
-        #[arg(long, default_value = "10s", value_parser = crate::commands::parse_duration)]
+        #[arg(long, default_value = "10s", value_parser = crate::util::parse_duration)]
         timeout: Duration,
         /// Show a live chart of RPS and latency (press q to stop early)
         #[arg(long)]

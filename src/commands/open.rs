@@ -3,8 +3,9 @@ use std::process::Command;
 
 use anyhow::{Result, bail};
 
-use super::{config, run_cmd};
+use super::config;
 use crate::output::Ctx;
+use crate::util::run_cmd;
 
 pub fn run(_ctx: &Ctx, path: &Path) -> Result<()> {
     if !path.exists() {

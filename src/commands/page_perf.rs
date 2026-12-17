@@ -7,8 +7,8 @@ use headless_chrome::{Browser, LaunchOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{human_bytes, with_scheme, write_report};
 use crate::output::{Ctx, emit};
+use crate::util::{human_bytes, with_scheme, write_report};
 
 /// Runs in the page after navigation: waits for `load`, gives buffered observers a moment, then
 /// returns navigation timing, LCP, CLS and the resource list as a JSON string.

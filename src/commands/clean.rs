@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use super::human_bytes;
 use crate::output::Ctx;
+use crate::util::human_bytes;
 
 /// Artifact directories looked for at the top level of the current directory.
 const ARTIFACT_DIRS: &[&str] = &[
