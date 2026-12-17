@@ -82,6 +82,18 @@ fn trust_then_change_reprompts() {
         trust::status(&p).unwrap(),
         TrustStatus::Changed { .. }
     ));
+    let err = trust::require(&ctx(false), &p).unwrap_err();
+    let hint = err
+        .downcast_ref::<JigError>()
+        .unwrap()
+        .hint
+        .clone()
+        .unwrap();
+    assert!(hint.contains("jig trust"));
+    assert!(matches!(
+        trust::status(&p).unwrap(),
+        TrustStatus::Changed { .. }
+    ));
     assert!(trust::revoke(&p).unwrap());
     assert!(!trust::revoke(&p).unwrap());
 }

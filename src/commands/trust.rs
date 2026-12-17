@@ -51,6 +51,9 @@ pub fn run(ctx: &Ctx, opts: Opts) -> Result<()> {
         {
             return Err(trust::untrusted_error());
         }
+        if ctx.yes && !ctx.json {
+            eprintln!("Trusting:\n\n{}\n", commands.join("\n\n"));
+        }
         trust::record(&project, &table)?;
         trusted = true;
     }
