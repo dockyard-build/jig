@@ -47,7 +47,7 @@ jig clean --dry-run
 | `open [path]` | Open in config `editor`, else `$VISUAL`, `$EDITOR`, else `code` |
 | `clean [--dry-run] [-y]` | Remove node_modules, target, .next, dist, build, .turbo, .svelte-kit, .parcel-cache, coverage and .DS_Store files from the current directory |
 | `deploy [--provider P] [--env E] [--prod] [--dry-run] [-- args]`, `deploy status\|logs [target]\|rollback [target]` | Deploy with a provider: built-in `vercel`, `netlify`, `fly`, or your own (config `deploy.provider`) |
-| `config get\|set\|unset\|list\|path` | Manage settings (dotted keys, e.g. `deploy.provider`) |
+| `config get\|set\|unset\|list\|path\|edit\|schema [--global\|--project]` | Manage settings (dotted keys, e.g. `deploy.provider`); global is the default scope, `--project` targets `jig.toml`; `edit` opens the global config, `schema` prints its JSON schema |
 | `perf load <url> [-d 10s] [-c 50] [--timeout 10s] [--live] [--json] [-o file]` | Load test: RPS, latency p50/p90/p99/max, status codes, errors, throughput |
 | `perf page <url> [--chrome path] [--json] [--save file]` | TTFB, DOMContentLoaded, load, LCP, CLS, page weight by resource type |
 | `doctor` | Check git, gh, tmux, the project's stack tools (and versions) and deploy CLI; exits 1 on a failure |
@@ -57,7 +57,7 @@ Reports (`-o` / `--save`) are JSON when the file ends in `.json`, text otherwise
 
 ## Configuration
 
-Global settings live in `<config dir>/jig/config.toml` (`~/Library/Application Support` on macOS, `~/.config` on Linux; run `jig config path`), or wherever `$JIG_CONFIG` points. A `jig.toml` in the current directory overrides global values.
+Global settings live in `~/.config/jig/config.toml` on every OS (run `jig config path`), or wherever `$JIG_CONFIG` points. A `jig.toml` in the current directory overrides global values.
 
 | Key | Used by |
 |-----|---------|

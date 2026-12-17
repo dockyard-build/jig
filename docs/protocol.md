@@ -1,7 +1,7 @@
 # jig provider protocol (version 1)
 
 Providers are pluggable backends for jig's built-in commands: where `jig deploy` deploys to,
-which coding agent `jig agent new` launches, where `jig start` gets templates, and so on.
+which coding agent the upcoming `jig agent` commands launch, where `jig start` gets templates, and so on.
 This document is the contract for writing one.
 
 There are two forms with the same semantics:
