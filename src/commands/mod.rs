@@ -3,6 +3,7 @@ pub mod config;
 pub mod deploy;
 pub mod open;
 pub mod page_perf;
+pub mod plugin;
 pub mod setup;
 pub mod shell;
 pub mod start;

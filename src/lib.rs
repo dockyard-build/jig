@@ -4,6 +4,7 @@ pub mod commands;
 pub mod config;
 pub mod output;
 pub mod paths;
+pub mod plugins;
 pub mod state;
 pub mod trust;
 pub mod util;

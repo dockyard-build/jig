@@ -1,11 +1,18 @@
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use jig::cli::{self, Cli};
 use jig::output::report_error;
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let mut cmd = Cli::command();
+    // Discovering plugins runs them, so only pay for it when help is asked for.
+    if std::env::args().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        if let Some(section) = jig::plugins::help_section() {
+            cmd = cmd.after_help(section);
+        }
+    }
+    let cli = Cli::from_arg_matches(&cmd.get_matches()).unwrap_or_else(|e| e.exit());
     let ctx = cli.ctx();
     let level = match ctx.verbose {
         0 => "warn",
@@ -20,7 +27,7 @@ fn main() -> ExitCode {
         .with_ansi(ctx.color)
         .init();
     match cli::run(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => report_error(&ctx, &e),
     }
 }

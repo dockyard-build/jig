@@ -1,12 +1,15 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Duration;
 
 use crate::output::Ctx;
+use crate::plugins;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    clean, config, deploy, open, page_perf, setup, shell, start, test_perf, trust,
+    clean, config, deploy, open, page_perf, plugin, setup, shell, start, test_perf, trust,
 };
 
 #[derive(Parser)]
@@ -105,6 +108,12 @@ pub enum Commands {
         action: config::Action,
     },
 
+    /// Install, list, update and remove plugins (`jig-<name>` executables)
+    Plugin {
+        #[command(subcommand)]
+        action: plugin::Action,
+    },
+
     /// Review and approve the commands this project's jig.toml defines
     Trust(trust::Opts),
 
@@ -144,6 +153,10 @@ pub enum Commands {
         #[arg(long)]
         save: Option<PathBuf>,
     },
+
+    /// A plugin: `jig <name> [args]` runs the `jig-<name>` executable
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 impl Cli {
@@ -157,10 +170,26 @@ impl Cli {
     }
 }
 
-pub fn run(cli: Cli) -> anyhow::Result<()> {
+pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    if let Commands::External(args) = &cli.command {
+        let ctx = cli.ctx();
+        let name = args[0].to_string_lossy();
+        if !plugins::discover().iter().any(|p| p.name == name) && !plugins::exists_but_broken(&name)
+        {
+            plugins::unknown_command(&name);
+        }
+        let project = crate::paths::project(&std::env::current_dir()?)?;
+        return plugins::exec(&ctx, &project, &name, &args[1..]);
+    }
+    run_builtin(cli).map(|()| ExitCode::SUCCESS)
+}
+
+fn run_builtin(cli: Cli) -> anyhow::Result<()> {
     let ctx = cli.ctx();
     let ctx = &ctx;
     match cli.command {
+        Commands::External(_) => unreachable!("handled in run"),
+        Commands::Plugin { action } => plugin::run(ctx, action),
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, crate::brand::BIN, &mut std::io::stdout());
