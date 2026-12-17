@@ -1,19 +1,78 @@
+use std::path::Path;
 use std::process::Command;
 
-pub fn run(repo: &str) {
-    println!("🐑 Cloning {}...", repo);
-    Command::new("git")
-        .args(["clone", repo])
-        .status()
-        .expect("failed to git clone");
+use anyhow::{Result, bail};
 
-    let name = repo.split('/').last().unwrap().replace(".git", "");
-    println!("📂 Entering {}", name);
-    std::env::set_current_dir(&name).unwrap();
+use super::{run_cmd, shell};
 
-    println!("📦 Installing dependencies with pnpm...");
-    Command::new("pnpm")
-        .arg("i")
-        .status()
-        .expect("failed to install dependencies");
+pub fn run(repo: &str, no_install: bool) -> Result<()> {
+    let name = repo_dir_name(repo)?;
+    if Path::new(&name).exists() {
+        bail!("`{name}` already exists here");
+    }
+
+    eprintln!("Cloning {repo} into {name}...");
+    run_cmd(Command::new("git").args(["clone", "--", repo, &name]))?;
+
+    let dir = Path::new(&name);
+    shell::cd_into(dir)?;
+
+    if no_install {
+        return Ok(());
+    }
+    if !dir.join("package.json").exists() {
+        eprintln!("No package.json, skipping dependency install");
+        return Ok(());
+    }
+    let pm = package_manager(dir);
+    eprintln!("Installing dependencies with {pm}...");
+    run_cmd(Command::new(pm).arg("install").current_dir(dir))
+}
+
+/// Pick the package manager from the lockfile; npm when there is none.
+fn package_manager(dir: &Path) -> &'static str {
+    [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("bun.lock", "bun"),
+        ("bun.lockb", "bun"),
+        ("yarn.lock", "yarn"),
+        ("package-lock.json", "npm"),
+    ]
+    .into_iter()
+    .find(|(lock, _)| dir.join(lock).exists())
+    .map_or("npm", |(_, pm)| pm)
+}
+
+/// Directory name git clone would use: last path segment, minus a trailing `/` and `.git`.
+fn repo_dir_name(repo: &str) -> Result<String> {
+    let trimmed = repo.trim().trim_end_matches('/');
+    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    let name = trimmed.rsplit(['/', ':']).next().unwrap_or_default();
+    if name.is_empty() || name == "." || name == ".." {
+        bail!("can't work out a directory name from `{repo}`");
+    }
+    Ok(name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repo_dir_name;
+
+    #[test]
+    fn parses_repo_names() {
+        for (input, want) in [
+            ("https://github.com/octocat/Hello-World", "Hello-World"),
+            ("https://github.com/octocat/Hello-World.git", "Hello-World"),
+            ("https://github.com/octocat/Hello-World/", "Hello-World"),
+            ("https://github.com/octocat/Hello-World.git/", "Hello-World"),
+            ("git@github.com:owner/repo.git", "repo"),
+            ("git@host:repo.git", "repo"),
+            ("https://github.com/me/my.github.io", "my.github.io"),
+            ("https://github.com/me/dotgit.gitx", "dotgit.gitx"),
+        ] {
+            assert_eq!(repo_dir_name(input).unwrap(), want, "{input}");
+        }
+        assert!(repo_dir_name("git@host:").is_err());
+        assert!(repo_dir_name("").is_err());
+    }
 }

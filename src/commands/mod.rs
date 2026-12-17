@@ -1,10 +1,117 @@
-pub mod mkcd;
-pub mod start;
-pub mod setup;
-pub mod open;
 pub mod clean;
-pub mod deploy;
 pub mod config;
-pub mod test_perf;
-pub mod graph_perf;
+pub mod deploy;
+pub mod open;
 pub mod page_perf;
+pub mod setup;
+pub mod shell;
+pub mod start;
+pub mod test_perf;
+
+use std::io::ErrorKind;
+use std::process::Command;
+
+use anyhow::{Context, Result, anyhow, bail};
+
+/// Run a child process with inherited stdio; error if it can't start or exits non-zero.
+pub fn run_cmd(cmd: &mut Command) -> Result<()> {
+    let prog = cmd.get_program().to_string_lossy().into_owned();
+    let status = cmd.status().map_err(|e| match e.kind() {
+        ErrorKind::NotFound => {
+            anyhow!("`{prog}` not found, install it and make sure it is on your PATH")
+        }
+        _ => anyhow::Error::new(e).context(format!("failed to run `{prog}`")),
+    })?;
+    if !status.success() {
+        bail!("`{prog}` failed ({status})");
+    }
+    Ok(())
+}
+
+/// Parse `500ms`, `10s`, `2m`, `1h` (a bare number means seconds). Used as a clap value_parser.
+pub fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
+    let split = s
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let n: f64 = num
+        .parse()
+        .map_err(|_| format!("invalid duration `{s}` (try 10s, 500ms, 2m)"))?;
+    let secs = match unit {
+        "ms" => n / 1000.0,
+        "" | "s" => n,
+        "m" => n * 60.0,
+        "h" => n * 3600.0,
+        _ => {
+            return Err(format!(
+                "unknown unit `{unit}` in `{s}` (use ms, s, m or h)"
+            ));
+        }
+    };
+    std::time::Duration::try_from_secs_f64(secs)
+        .ok()
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| format!("duration `{s}` must be positive"))
+}
+
+/// Prepend https:// when the URL has no scheme.
+pub fn with_scheme(url: &str) -> String {
+    if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    }
+}
+
+pub fn human_bytes(n: f64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut n = n;
+    let mut i = 0;
+    while n >= 1024.0 && i < UNITS.len() - 1 {
+        n /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n:.0} {}", UNITS[i])
+    } else {
+        format!("{n:.1} {}", UNITS[i])
+    }
+}
+
+/// Write `text` or `json` to `path` (JSON when the extension is .json), replacing any existing file.
+pub fn write_report(
+    path: &std::path::Path,
+    text: &str,
+    json: &impl serde::Serialize,
+) -> Result<()> {
+    let body = if path.extension().is_some_and(|e| e == "json") {
+        serde_json::to_string_pretty(json)? + "\n"
+    } else {
+        text.to_string()
+    };
+    std::fs::write(path, body).with_context(|| format!("writing {}", path.display()))?;
+    eprintln!("Report saved to {}", path.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    #[test]
+    fn parses_durations() {
+        assert_eq!(super::parse_duration("10s"), Ok(Duration::from_secs(10)));
+        assert_eq!(
+            super::parse_duration("500ms"),
+            Ok(Duration::from_millis(500))
+        );
+        assert_eq!(super::parse_duration("2m"), Ok(Duration::from_secs(120)));
+        assert_eq!(
+            super::parse_duration("1.5"),
+            Ok(Duration::from_millis(1500))
+        );
+        assert!(super::parse_duration("0s").is_err());
+        assert!(super::parse_duration("ten").is_err());
+        assert!(super::parse_duration("5d").is_err());
+    }
+}

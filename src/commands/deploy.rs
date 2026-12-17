@@ -1,8 +1,28 @@
 use std::process::Command;
 
-pub fn run() {
-    println!("🚀 Deploying via Vercel...");
-    Command::new("vercel")
-        .status()
-        .expect("failed to deploy");
+use anyhow::{Result, bail};
+
+use super::{config, run_cmd};
+
+pub fn run(provider: Option<String>, prod: bool, args: &[String]) -> Result<()> {
+    let provider = match provider {
+        Some(p) => p,
+        None => config::get("deploy.provider")?.unwrap_or_else(|| "vercel".into()),
+    };
+    // Both CLIs take `deploy [--prod]`.
+    let bin = match provider.as_str() {
+        "vercel" | "netlify" => provider.as_str(),
+        other => bail!("unknown deploy provider `{other}` (supported: vercel, netlify)"),
+    };
+    let mut cmd = Command::new(bin);
+    cmd.arg("deploy");
+    if prod {
+        cmd.arg("--prod");
+    }
+    cmd.args(args);
+    eprintln!(
+        "Deploying with {bin}{}...",
+        if prod { " (production)" } else { "" }
+    );
+    run_cmd(&mut cmd)
 }

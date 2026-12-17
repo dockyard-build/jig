@@ -1,184 +1,394 @@
-use std::fs::{create_dir_all, OpenOptions};
-use std::io::Write;
-use std::process::Command;
-use chrono::Local;
-use regex::Regex;
+//! Native HTTP load generator: N workers each keep one request in flight until the time is up.
 
-use ratatui::{
-    prelude::*,
-    widgets::{Block, Borders, Gauge, Paragraph},
-};
-use crossterm::{
-    execute,
-    terminal::{enable_raw_mode, disable_raw_mode},
-};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
-fn spawn_graph_terminal(url: &str, interval: &str, samples: usize) {
-    let script = format!(
-        r#"tell application "Terminal"
-    activate
-    do script "thunk graph-perf {url} --interval {interval} --samples {samples}"
-end tell"#,
-        url = url,
-        interval = interval,
-        samples = samples
-    );
+use anyhow::{Context, Result, bail};
+use hdrhistogram::Histogram;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::prelude::*;
+use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph};
+use serde::Serialize;
 
-    let _ = std::process::Command::new("osascript")
-        .arg("-e")
-        .arg(script)
-        .spawn();
+use super::{human_bytes, with_scheme, write_report};
+
+pub struct Options {
+    pub url: String,
+    pub duration: Duration,
+    pub connections: u32,
+    pub timeout: Duration,
+    pub live: bool,
+    pub json: bool,
+    pub output: Option<PathBuf>,
 }
 
-#[cfg(target_os = "linux")]
-fn spawn_graph_terminal(url: &str, interval: &str, samples: usize) {
-    let _ = std::process::Command::new("gnome-terminal")
-        .args([
-            "--",
-            "bash",
-            "-c",
-            &format!("thunk graph-perf {} --interval {} --samples {}", url, interval, samples),
-        ])
-        .spawn();
+/// Latencies in microseconds, 1µs..60s at 3 significant figures.
+fn histogram() -> Histogram<u64> {
+    Histogram::new_with_bounds(1, 60_000_000, 3).expect("valid bounds")
 }
 
-#[cfg(target_os = "windows")]
-fn spawn_graph_terminal(url: &str, interval: &str, samples: usize) {
-    let _ = std::process::Command::new("cmd")
-        .args([
-            "/C",
-            "start",
-            "thunk",
-            "graph-perf",
-            url,
-            "--interval",
-            interval,
-            "--samples",
-            &samples.to_string(),
-        ])
-        .spawn();
+struct Stats {
+    total: Histogram<u64>,
+    statuses: BTreeMap<u16, u64>,
+    errors: BTreeMap<&'static str, u64>,
+    bytes: u64,
+    /// Reset every second by the live view.
+    window: Histogram<u64>,
 }
 
-pub fn run(
-    url: &str,
-    time: &str,
-    threads: u32,
+impl Stats {
+    fn new() -> Self {
+        Self {
+            total: histogram(),
+            statuses: BTreeMap::new(),
+            errors: BTreeMap::new(),
+            bytes: 0,
+            window: histogram(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Summary {
+    url: String,
+    duration_secs: f64,
     connections: u32,
-    output: &Option<String>,
-    graph: bool,
-    interval: &str,
-    samples: usize,
-) {
-    if std::env::args().any(|arg| arg == "graph-perf") {
-        return;
-    }
+    requests: u64,
+    errors: u64,
+    requests_per_sec: f64,
+    bytes: u64,
+    bytes_per_sec: f64,
+    latency_ms: Latency,
+    status_codes: BTreeMap<u16, u64>,
+    error_kinds: BTreeMap<&'static str, u64>,
+}
 
-    if graph {
-        println!("📈 Launching live graph in a new terminal window...");
-        spawn_graph_terminal(url, interval, samples);
-        return;
-    }
-    
-    println!("📊 Benchmarking: {}", url);
-    println!("⚙️  Threads: {}, Connections: {}, Time: {}", threads, connections, time);
+#[derive(Serialize)]
+struct Latency {
+    mean: f64,
+    p50: f64,
+    p90: f64,
+    p99: f64,
+    max: f64,
+}
 
-    let output_result = Command::new("wrk")
-        .args([
-            &format!("-t{}", threads),
-            &format!("-c{}", connections),
-            &format!("-d{}", time),
-            url,
-        ])
-        .output()
-        .expect("❌ Failed to run wrk");
+pub fn run(opts: Options) -> Result<()> {
+    let url = with_scheme(&opts.url);
+    reqwest::Url::parse(&url).with_context(|| format!("invalid URL `{url}`"))?;
+    let client = reqwest::Client::builder()
+        .timeout(opts.timeout)
+        .pool_max_idle_per_host(opts.connections as usize)
+        .build()?;
 
-    if !output_result.status.success() {
-        eprintln!("❌ wrk exited with an error");
-        std::process::exit(1);
-    }
+    let rt = tokio::runtime::Runtime::new()?;
+    let stats = Arc::new(Mutex::new(Stats::new()));
+    let stop = Arc::new(AtomicBool::new(false));
 
-    let stdout = String::from_utf8_lossy(&output_result.stdout);
-    println!("{}", stdout);
+    eprintln!(
+        "Testing {url} with {} connections for {:?}",
+        opts.connections, opts.duration
+    );
+    let start = Instant::now();
+    let workers: Vec<_> = (0..opts.connections)
+        .map(|_| {
+            rt.spawn(worker(
+                client.clone(),
+                url.clone(),
+                stats.clone(),
+                stop.clone(),
+            ))
+        })
+        .collect();
 
-    // Save report
-    let report_path = if let Some(path) = output {
-        path.clone()
+    if opts.live {
+        live_view(&stats, start, opts.duration)?;
     } else {
-        let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
-        let dir = "./perf-reports";
-        create_dir_all(dir).expect("❌ Failed to create report directory");
-        format!("{}/{}.txt", dir, timestamp)
-    };
+        rt.block_on(async {
+            tokio::select! {
+                _ = tokio::time::sleep(opts.duration) => {}
+                _ = tokio::signal::ctrl_c() => eprintln!("Interrupted, stopping early"),
+            }
+        });
+    }
+    stop.store(true, Ordering::Relaxed);
+    let elapsed = start.elapsed();
+    rt.block_on(async {
+        for w in workers {
+            let _ = w.await;
+        }
+    });
 
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .open(&report_path)
-        .expect("❌ Failed to open report file");
+    let stats = stats.lock().unwrap();
+    let summary = summarize(&url, &opts, &stats, elapsed);
+    let text = render(&summary);
+    if opts.json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+    } else {
+        print!("{text}");
+    }
+    if let Some(path) = &opts.output {
+        write_report(path, &text, &summary)?;
+    }
+    if summary.requests == 0 {
+        bail!("no responses received");
+    }
+    Ok(())
+}
 
-    writeln!(file, "Performance test for: {}", url).unwrap();
-    writeln!(file, "Threads: {}, Connections: {}, Time: {}", threads, connections, time).unwrap();
-    writeln!(file, "\n{}", stdout).unwrap();
-
-    println!("✅ Report saved: {}", report_path);
-
-    // Try to parse and graph
-    if let Some((rps, latency, transfer)) = parse_wrk_output(&stdout) {
-        draw_terminal(rps, &latency, &transfer);
+async fn worker(
+    client: reqwest::Client,
+    url: String,
+    stats: Arc<Mutex<Stats>>,
+    stop: Arc<AtomicBool>,
+) {
+    while !stop.load(Ordering::Relaxed) {
+        let t = Instant::now();
+        let result = match client.get(&url).send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                resp.bytes().await.map(|b| (status, b.len() as u64))
+            }
+            Err(e) => Err(e),
+        };
+        let micros = t.elapsed().as_micros().clamp(1, 60_000_000) as u64;
+        // ponytail: one global lock per request; per-worker stats merged at the end if this ever bottlenecks.
+        let failed = {
+            let mut s = stats.lock().unwrap();
+            match result {
+                Ok((status, len)) => {
+                    s.total.saturating_record(micros);
+                    s.window.saturating_record(micros);
+                    *s.statuses.entry(status).or_default() += 1;
+                    s.bytes += len;
+                    false
+                }
+                Err(e) => {
+                    let kind = if e.is_timeout() {
+                        "timeout"
+                    } else if e.is_connect() {
+                        "connect"
+                    } else if e.is_body() || e.is_decode() {
+                        "body"
+                    } else {
+                        "other"
+                    };
+                    *s.errors.entry(kind).or_default() += 1;
+                    true
+                }
+            }
+        };
+        if failed {
+            // Don't spin when the target is down.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
 
-fn parse_wrk_output(output: &str) -> Option<(f64, String, String)> {
-    let re_requests = Regex::new(r"Requests/sec:\s+([\d\.]+)").ok()?;
-    let re_latency = Regex::new(r"Latency\s+([\d\.]+\w+)").ok()?;
-    let re_transfer = Regex::new(r"Transfer/sec:\s+([\d\.]+\w+)").ok()?;
-
-    let requests = re_requests.captures(output)?.get(1)?.as_str().parse().ok()?;
-    let latency = re_latency.captures(output)?.get(1)?.as_str().to_string();
-    let transfer = re_transfer.captures(output)?.get(1)?.as_str().to_string();
-
-    Some((requests, latency, transfer))
+fn summarize(url: &str, opts: &Options, s: &Stats, elapsed: Duration) -> Summary {
+    let secs = elapsed.as_secs_f64().max(f64::EPSILON);
+    let ms = |us: u64| us as f64 / 1000.0;
+    let h = &s.total;
+    Summary {
+        url: url.to_string(),
+        duration_secs: secs,
+        connections: opts.connections,
+        requests: h.len(),
+        errors: s.errors.values().sum(),
+        requests_per_sec: h.len() as f64 / secs,
+        bytes: s.bytes,
+        bytes_per_sec: s.bytes as f64 / secs,
+        latency_ms: Latency {
+            mean: h.mean() / 1000.0,
+            p50: ms(h.value_at_quantile(0.5)),
+            p90: ms(h.value_at_quantile(0.9)),
+            p99: ms(h.value_at_quantile(0.99)),
+            max: ms(h.max()),
+        },
+        status_codes: s.statuses.clone(),
+        error_kinds: s.errors.clone(),
+    }
 }
 
-fn draw_terminal(requests_per_sec: f64, latency: &str, transfer: &str) {
-    enable_raw_mode().unwrap();
-    let mut stdout = std::io::stdout();
-    execute!(stdout, crossterm::terminal::EnterAlternateScreen).unwrap();
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend).unwrap();
+fn render(s: &Summary) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "URL:          {}", s.url);
+    let _ = writeln!(
+        out,
+        "Duration:     {:.1}s, {} connections",
+        s.duration_secs, s.connections
+    );
+    let _ = writeln!(
+        out,
+        "Requests:     {} ({:.1}/s), {} errors",
+        s.requests, s.requests_per_sec, s.errors
+    );
+    let _ = writeln!(
+        out,
+        "Transfer:     {} ({}/s, body bytes)",
+        human_bytes(s.bytes as f64),
+        human_bytes(s.bytes_per_sec)
+    );
+    let l = &s.latency_ms;
+    let _ = writeln!(
+        out,
+        "Latency (ms): mean {:.2}  p50 {:.2}  p90 {:.2}  p99 {:.2}  max {:.2}",
+        l.mean, l.p50, l.p90, l.p99, l.max
+    );
+    let codes: Vec<_> = s
+        .status_codes
+        .iter()
+        .map(|(c, n)| format!("{c}: {n}"))
+        .collect();
+    let _ = writeln!(
+        out,
+        "Status codes: {}",
+        if codes.is_empty() {
+            "-".into()
+        } else {
+            codes.join(", ")
+        }
+    );
+    if !s.error_kinds.is_empty() {
+        let kinds: Vec<_> = s
+            .error_kinds
+            .iter()
+            .map(|(k, n)| format!("{k}: {n}"))
+            .collect();
+        let _ = writeln!(out, "Errors:       {}", kinds.join(", "));
+    }
+    out
+}
 
-    terminal.draw(|f| {
-        let size = f.size();
+/// In-process chart of RPS and latency, sampled each second. Returns when time is up or on q/Esc/Ctrl-C.
+fn live_view(stats: &Mutex<Stats>, start: Instant, duration: Duration) -> Result<()> {
+    // ratatui::try_init enables raw mode + alternate screen and installs a panic hook that restores
+    // the terminal; restore() below covers every normal and error return.
+    let mut terminal =
+        ratatui::try_init().context("starting the live view (is this a terminal?)")?;
+    let result = live_loop(&mut terminal, stats, start, duration);
+    ratatui::restore();
+    result
+}
 
-        let block = Block::default().title("Thunk Performance").borders(Borders::ALL);
-        f.render_widget(block, size);
+fn live_loop(
+    terminal: &mut ratatui::DefaultTerminal,
+    stats: &Mutex<Stats>,
+    start: Instant,
+    duration: Duration,
+) -> Result<()> {
+    let color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    let style = |c: Color| {
+        if color {
+            Style::default().fg(c)
+        } else {
+            Style::default()
+        }
+    };
+    let (mut rps, mut p50, mut p99) = (Vec::new(), Vec::new(), Vec::new());
+    let mut next_tick = start + Duration::from_secs(1);
 
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .margin(2)
-            .constraints([
-                Constraint::Length(3),
-                Constraint::Length(3),
-                Constraint::Length(3),
-                Constraint::Min(0),
+    loop {
+        let now = Instant::now();
+        if now >= start + duration {
+            return Ok(());
+        }
+        if now >= next_tick {
+            let mut s = stats.lock().unwrap();
+            let t = (next_tick - start).as_secs_f64();
+            rps.push((t, s.window.len() as f64));
+            let (a, b) = if s.window.is_empty() {
+                (0.0, 0.0)
+            } else {
+                (
+                    s.window.value_at_quantile(0.5) as f64 / 1000.0,
+                    s.window.value_at_quantile(0.99) as f64 / 1000.0,
+                )
+            };
+            p50.push((t, a));
+            p99.push((t, b));
+            s.window.reset();
+            next_tick += Duration::from_secs(1);
+        }
+
+        let (requests, errors) = {
+            let s = stats.lock().unwrap();
+            (s.total.len(), s.errors.values().sum::<u64>())
+        };
+        let x_max = duration.as_secs_f64().max(1.0);
+        let y_max =
+            |data: &[(f64, f64)]| data.iter().map(|p| p.1).fold(0.0, f64::max).max(1.0) * 1.1;
+        let x_axis = || {
+            Axis::default()
+                .title("s")
+                .bounds([0.0, x_max])
+                .labels(["0".to_string(), format!("{x_max:.0}")])
+        };
+        let rps_max = y_max(&rps);
+        let lat_max = y_max(&p99);
+
+        terminal.draw(|f| {
+            let [header, top, bottom] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Percentage(50),
+                Constraint::Fill(1),
             ])
-            .split(size);
+            .areas(f.area());
+            f.render_widget(
+                Paragraph::new(format!(
+                    "{:.0}s / {:.0}s   requests {requests}   errors {errors}   (q to stop)",
+                    start.elapsed().as_secs_f64(),
+                    x_max
+                )),
+                header,
+            );
+            let rps_chart = Chart::new(vec![
+                Dataset::default()
+                    .name("req/s")
+                    .graph_type(GraphType::Line)
+                    .style(style(Color::Cyan))
+                    .data(&rps),
+            ])
+            .block(Block::bordered().title("Requests/sec"))
+            .x_axis(x_axis())
+            .y_axis(
+                Axis::default()
+                    .bounds([0.0, rps_max])
+                    .labels(["0".to_string(), format!("{rps_max:.0}")]),
+            );
+            f.render_widget(rps_chart, top);
+            let lat_chart = Chart::new(vec![
+                Dataset::default()
+                    .name("p50")
+                    .graph_type(GraphType::Line)
+                    .style(style(Color::Green))
+                    .data(&p50),
+                Dataset::default()
+                    .name("p99")
+                    .graph_type(GraphType::Line)
+                    .style(style(Color::Yellow))
+                    .data(&p99),
+            ])
+            .block(Block::bordered().title("Latency (ms)"))
+            .x_axis(x_axis())
+            .y_axis(
+                Axis::default()
+                    .bounds([0.0, lat_max])
+                    .labels(["0".to_string(), format!("{lat_max:.1}")]),
+            );
+            f.render_widget(lat_chart, bottom);
+        })?;
 
-        let gauge = Gauge::default()
-            .block(Block::default().title("Requests/sec").borders(Borders::ALL))
-            .gauge_style(Style::default().fg(Color::Green))
-            .percent((requests_per_sec.min(5000.0) / 5000.0 * 100.0) as u16)
-            .label(format!("{:.2} req/sec", requests_per_sec));
-        f.render_widget(gauge, chunks[0]);
-
-        let latency_display = Paragraph::new(format!("Latency: {}", latency));
-        let transfer_display = Paragraph::new(format!("Transfer/sec: {}", transfer));
-        f.render_widget(latency_display, chunks[1]);
-        f.render_widget(transfer_display, chunks[2]);
-    }).unwrap();
-
-    std::thread::sleep(std::time::Duration::from_secs(4));
-    disable_raw_mode().unwrap();
-    execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen).unwrap();
+        if event::poll(Duration::from_millis(200))?
+            && let Event::Key(k) = event::read()?
+            && k.kind == KeyEventKind::Press
+            && (matches!(k.code, KeyCode::Char('q') | KeyCode::Esc)
+                || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)))
+        {
+            return Ok(());
+        }
+    }
 }
