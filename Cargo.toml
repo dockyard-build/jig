@@ -1,11 +1,18 @@
 [package]
-name = "thunk"
+name = "jig-cli"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Run your dev life from the terminal"
+description = "jig: run your dev life from the terminal"
 license = "MIT"
 repository = "https://github.com/sneddonisaac/thunk"
+
+[[bin]]
+name = "jig"
+path = "src/main.rs"
+
+[lib]
+name = "jig"
 
 [dependencies]
 anyhow = "1"

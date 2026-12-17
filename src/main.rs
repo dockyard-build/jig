@@ -1,8 +1,8 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use thunk::cli::{self, Cli};
-use thunk::output::report_error;
+use jig::cli::{self, Cli};
+use jig::output::report_error;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();

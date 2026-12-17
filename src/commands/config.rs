@@ -1,16 +1,17 @@
-//! Settings in TOML. Global file: $THUNK_CONFIG, else <config dir>/thunk/config.toml.
-//! A `thunk.toml` in the current directory overrides global values when reading.
+//! Settings in TOML. Global file: $JIG_CONFIG, else <config dir>/jig/config.toml.
+//! A `jig.toml` in the current directory overrides global values when reading.
 
 use std::path::{Path, PathBuf};
 
-use crate::output::{Ctx, ThunkError, emit};
+use crate::brand;
+use crate::output::{Ctx, JigError, emit};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
 use toml::{Table, Value};
 
 #[derive(Subcommand)]
 pub enum Action {
-    /// Print a value (project thunk.toml first, then global)
+    /// Print a value (project jig.toml first, then global)
     Get {
         /// Dotted key, e.g. deploy.provider
         key: String,
@@ -38,7 +39,7 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
     match action {
         Action::Get { key } => {
             let value = get(&key)?
-                .ok_or_else(|| ThunkError::new("not_found", format!("`{key}` is not set")))?;
+                .ok_or_else(|| JigError::new("not_found", format!("`{key}` is not set")))?;
             emit(
                 ctx,
                 &serde_json::json!({ "key": key, "value": value }),
@@ -69,11 +70,11 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
     Ok(())
 }
 
-/// Look up a dotted key, project `thunk.toml` first, then the global config.
+/// Look up a dotted key, project `jig.toml` first, then the global config.
 /// Never use this for values that name a program or its arguments: a cloned repo controls
-/// its thunk.toml. Use [`get_global`] or validate against a fixed allowlist instead.
+/// its jig.toml. Use [`get_global`] or validate against a fixed allowlist instead.
 pub fn get(key: &str) -> Result<Option<String>> {
-    get_from(&[PathBuf::from("thunk.toml"), global_path()?], key)
+    get_from(&[PathBuf::from(brand::PROJECT_FILE), global_path()?], key)
 }
 
 /// Look up a dotted key in the global config only (safe for program names).
@@ -91,11 +92,13 @@ fn get_from(paths: &[PathBuf], key: &str) -> Result<Option<String>> {
 }
 
 fn global_path() -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("THUNK_CONFIG") {
+    let var = format!("{}CONFIG", brand::ENV_PREFIX);
+    if let Some(p) = std::env::var_os(&var) {
         return Ok(p.into());
     }
-    let dir = dirs::config_dir().context("can't find a config directory; set $THUNK_CONFIG")?;
-    Ok(dir.join("thunk").join("config.toml"))
+    let dir =
+        dirs::config_dir().with_context(|| format!("can't find a config directory; set ${var}"))?;
+    Ok(dir.join(brand::DIR).join("config.toml"))
 }
 
 fn load(path: &Path) -> Result<Table> {

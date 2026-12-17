@@ -1,6 +1,6 @@
-# Makefile for Thunk CLI
+# Makefile for Jig CLI
 
-BINARY_NAME = thunk
+BINARY_NAME = jig
 CARGO_BIN_PATH = ~/.cargo/bin/$(BINARY_NAME)
 
 .PHONY: build release install uninstall run clean rebuild win mac version

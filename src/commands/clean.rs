@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn finds_artifacts_and_ds_store_without_descending() {
-        let root = std::env::temp_dir().join(format!("thunk-clean-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("jig-clean-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
         fs::write(root.join("node_modules/pkg/index.js"), "12345").unwrap();

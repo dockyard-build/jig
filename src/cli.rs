@@ -26,7 +26,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Print shell completions for thunk
+    /// Print shell completions for jig
     Completions {
         /// Shell to generate completions for
         #[arg(value_enum)]
@@ -35,21 +35,21 @@ pub enum Commands {
 
     /// Print a shell function that lets `mkcd`, `start` and `setup` cd into the new directory.
     ///
-    /// Add `eval "$(thunk init zsh)"` to ~/.zshrc (or bash: ~/.bashrc,
-    /// fish: `thunk init fish | source` in config.fish).
+    /// Add `eval "$(jig init zsh)"` to ~/.zshrc (or bash: ~/.bashrc,
+    /// fish: `jig init fish | source` in config.fish).
     Init {
         /// Shell to print the wrapper for
         #[arg(value_enum)]
         shell: shell::InitShell,
     },
 
-    /// Create a directory (and parents) and cd into it (needs `thunk init`)
+    /// Create a directory (and parents) and cd into it (needs `jig init`)
     Mkcd {
         /// Directory to create
         dir: PathBuf,
     },
 
-    /// Clone a git repo, install its dependencies and cd into it (needs `thunk init`)
+    /// Clone a git repo, install its dependencies and cd into it (needs `jig init`)
     Start {
         /// Repository URL (https://... or git@host:owner/repo.git)
         repo: String,
@@ -97,7 +97,7 @@ pub enum Commands {
         args: Vec<String>,
     },
 
-    /// Read and write settings (global: <config dir>/thunk/config.toml, or $THUNK_CONFIG)
+    /// Read and write settings (global: <config dir>/jig/config.toml, or $JIG_CONFIG)
     Config {
         #[command(subcommand)]
         action: config::Action,

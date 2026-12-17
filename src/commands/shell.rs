@@ -1,5 +1,5 @@
 //! Shell integration: a child process can't change its parent shell's directory, so
-//! `thunk init <shell>` prints a wrapper function. The wrapper points $THUNK_CD_FILE at a
+//! `jig init <shell>` prints a wrapper function. The wrapper points $@CD@ at a
 //! temp file; commands that want to cd write the target path there and the wrapper cds.
 
 use std::path::Path;
@@ -7,7 +7,12 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 
+use crate::brand;
 use crate::output::Ctx;
+
+fn cd_env() -> String {
+    format!("{}CD_FILE", brand::ENV_PREFIX)
+}
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum InitShell {
@@ -16,24 +21,24 @@ pub enum InitShell {
     Fish,
 }
 
-const POSIX: &str = r#"thunk() {
-  local __thunk_tmp __thunk_rc
-  __thunk_tmp="$(mktemp "${TMPDIR:-/tmp}/thunk.XXXXXX")" || return
-  THUNK_CD_FILE="$__thunk_tmp" command thunk "$@"
-  __thunk_rc=$?
-  if [ -s "$__thunk_tmp" ]; then
-    cd -- "$(cat -- "$__thunk_tmp")" || __thunk_rc=$?
+const POSIX: &str = r#"@BIN@() {
+  local __@BIN@_tmp __@BIN@_rc
+  __@BIN@_tmp="$(mktemp "${TMPDIR:-/tmp}/@BIN@.XXXXXX")" || return
+  @CD@="$__@BIN@_tmp" command @BIN@ "$@"
+  __@BIN@_rc=$?
+  if [ -s "$__@BIN@_tmp" ]; then
+    cd -- "$(cat -- "$__@BIN@_tmp")" || __@BIN@_rc=$?
   fi
-  rm -f -- "$__thunk_tmp"
-  return $__thunk_rc
+  rm -f -- "$__@BIN@_tmp"
+  return $__@BIN@_rc
 }
 "#;
 
-const FISH: &str = r#"function thunk
+const FISH: &str = r#"function @BIN@
     set -l dir /tmp
     set -q TMPDIR; and set dir $TMPDIR
-    set -l tmp (mktemp "$dir/thunk.XXXXXX"); or return
-    THUNK_CD_FILE=$tmp command thunk $argv
+    set -l tmp (mktemp "$dir/@BIN@.XXXXXX"); or return
+    @CD@=$tmp command @BIN@ $argv
     set -l rc $status
     if test -s $tmp
         cd (cat $tmp); or set rc $status
@@ -50,6 +55,8 @@ pub fn init(_ctx: &Ctx, shell: InitShell) -> Result<()> {
             InitShell::Zsh | InitShell::Bash => POSIX,
             InitShell::Fish => FISH,
         }
+        .replace("@BIN@", brand::BIN)
+        .replace("@CD@", &cd_env())
     );
     Ok(())
 }
@@ -59,12 +66,13 @@ pub fn cd_into(dir: &Path) -> Result<()> {
     let abs = dir
         .canonicalize()
         .with_context(|| format!("resolving {}", dir.display()))?;
-    match std::env::var_os("THUNK_CD_FILE") {
+    match std::env::var_os(cd_env()) {
         Some(file) => std::fs::write(&file, abs.as_os_str().as_encoded_bytes())
-            .context("writing $THUNK_CD_FILE")?,
+            .with_context(|| format!("writing ${}", cd_env()))?,
         None => eprintln!(
-            "Run `cd {}` (or add `eval \"$(thunk init zsh)\"` to your shell rc to cd automatically)",
-            shell_quote(&dir.display().to_string())
+            "Run `cd {}` (or add `eval \"$({} init zsh)\"` to your shell rc to cd automatically)",
+            shell_quote(&dir.display().to_string()),
+            brand::BIN
         ),
     }
     Ok(())

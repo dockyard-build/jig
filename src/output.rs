@@ -40,15 +40,15 @@ pub fn emit<T: Serialize>(ctx: &Ctx, value: &T, human: impl FnOnce() -> String) 
 
 /// An error with a stable machine-readable code and an optional hint for the user.
 #[derive(Debug, Clone)]
-pub struct ThunkError {
+pub struct JigError {
     pub message: String,
     pub code: &'static str,
     pub hint: Option<String>,
 }
 
-impl ThunkError {
-    pub fn new(code: &'static str, message: impl Into<String>) -> ThunkError {
-        ThunkError {
+impl JigError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> JigError {
+        JigError {
             message: message.into(),
             code,
             hint: None,
@@ -56,31 +56,31 @@ impl ThunkError {
     }
 }
 
-impl fmt::Display for ThunkError {
+impl fmt::Display for JigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
 }
 
-impl std::error::Error for ThunkError {}
+impl std::error::Error for JigError {}
 
-/// Attach a hint to any error (keeping its code if it already is a `ThunkError`).
+/// Attach a hint to any error (keeping its code if it already is a `JigError`).
 pub fn hint(err: anyhow::Error, hint: impl Into<String>) -> anyhow::Error {
-    let mut e = to_thunk_error(&err);
+    let mut e = to_jig_error(&err);
     e.hint = Some(hint.into());
     e.into()
 }
 
-fn to_thunk_error(err: &anyhow::Error) -> ThunkError {
-    match err.downcast_ref::<ThunkError>() {
+fn to_jig_error(err: &anyhow::Error) -> JigError {
+    match err.downcast_ref::<JigError>() {
         Some(e) => e.clone(),
-        None => ThunkError::new("error", format!("{err:#}")),
+        None => JigError::new("error", format!("{err:#}")),
     }
 }
 
 /// Report a failure: a JSON error document on stdout under --json, else `error:`/`hint:` on stderr.
 pub fn report_error(ctx: &Ctx, err: &anyhow::Error) -> ExitCode {
-    let e = to_thunk_error(err);
+    let e = to_jig_error(err);
     if ctx.json {
         let doc = serde_json::json!({
             "error": { "message": e.message, "code": e.code, "hint": e.hint }
