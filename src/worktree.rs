@@ -40,7 +40,8 @@ pub struct WorktreeInfo {
     pub name: String,
     pub path: PathBuf,
     pub branch: Option<String>,
-    pub dirty: usize,
+    /// None when the status couldn't be read (e.g. the directory is gone).
+    pub dirty: Option<usize>,
     pub ahead: Option<u32>,
     pub behind: Option<u32>,
     pub managed: bool,
@@ -94,7 +95,7 @@ pub fn path_for(cfg: &Config, project: &Project, name: &str) -> PathBuf {
         .map_or_else(|| "repo".into(), |n| n.to_string_lossy().into_owned());
     let seg = name.replace('/', "-");
     match cfg.get_str("worktrees.dir") {
-        Some(d) => expand_tilde(&d).join(&repo).join(seg),
+        Some(d) => root.join(expand_tilde(&d)).join(&repo).join(seg), // an absolute dir replaces root
         None => root
             .parent()
             .unwrap_or(&root)
@@ -322,19 +323,19 @@ pub fn create_with(
 
 fn run_setup(dir: &Path, name: &str, argv: &[String]) -> Result<()> {
     eprintln!("$ {}", shlex::try_join(argv.iter().map(String::as_str))?);
-    let ok = Command::new(&argv[0])
+    let why = match Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(dir)
         .stdout(stderr_stdio())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if ok {
-        return Ok(());
-    }
+    {
+        Ok(s) if s.success() => return Ok(()),
+        Ok(s) => s.to_string(),
+        Err(e) => e.to_string(),
+    };
     Err(JigError::new(
         "setup_failed",
-        format!("setup command `{}` failed", argv.join(" ")),
+        format!("setup command `{}` failed: {why}", argv.join(" ")),
     )
     .with_hint(format!(
         "the worktree was kept at {}; fix it and re-run setup there, or discard it with `{} wt rm {name} --force`",
@@ -362,13 +363,36 @@ fn copy_entry(root: &Path, dir: &Path, entry: &str) -> Result<()> {
         eprintln!("warning: worktree.copy: `{entry}` not found, skipping");
         return Ok(());
     }
+    // The checkout may come from an untrusted branch: never write through its symlinks.
+    let mut cur = dir.to_path_buf();
+    for c in Path::new(entry)
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+    {
+        cur.push(c);
+        if cur
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            eprintln!(
+                "warning: worktree.copy: `{entry}` is behind a symlink in the checkout, skipping"
+            );
+            return Ok(());
+        }
+    }
     copy_tree(&src, &dst).with_context(|| format!("copying {entry}"))
 }
 
 /// Copy a file or directory tree; symlinks are skipped rather than followed.
 fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     let ft = src.symlink_metadata()?.file_type();
-    if ft.is_symlink() {
+    if dst
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        eprintln!("warning: not writing through symlink {}", dst.display());
+    } else if ft.is_symlink() {
         eprintln!("warning: skipping symlink {}", src.display());
     } else if ft.is_dir() {
         std::fs::create_dir_all(dst)?;
@@ -409,15 +433,23 @@ pub fn list(project: &Project) -> Result<Vec<WorktreeInfo>> {
         );
         let exists = path.exists();
         let (ahead, behind) = match (&w.branch, &base) {
-            (Some(b), Some(base)) if exists => git::ahead_behind(&root, b, base)?.unzip(),
+            (Some(b), Some(base)) if exists => git::ahead_behind(&root, b, base)
+                .unwrap_or_else(|e| {
+                    eprintln!("warning: {}: {e:#}", path.display());
+                    None
+                })
+                .unzip(),
             _ => (None, None),
         };
         out.push(WorktreeInfo {
             name,
             dirty: if exists {
-                git::changes(&path)?.len()
+                git::changes(&path)
+                    .map_err(|e| eprintln!("warning: {}: {e:#}", path.display()))
+                    .ok()
+                    .map(|c| c.len())
             } else {
-                0
+                None
             },
             path,
             branch: w.branch,
@@ -482,10 +514,11 @@ pub fn remove_with(
         .with_hint("cd out of the worktree first")
         .into());
     }
-    if w.dirty > 0 && !force {
+    let dirty = w.dirty.unwrap_or(0);
+    if dirty > 0 && !force {
         return Err(JigError::new(
             "dirty_worktree",
-            format!("{} has {} uncommitted change(s)", w.name, w.dirty),
+            format!("{} has {} uncommitted change(s)", w.name, dirty),
         )
         .with_hint("commit or stash them, or pass --force to discard them")
         .into());
@@ -497,7 +530,13 @@ pub fn remove_with(
         branch_deleted: false,
     };
     let base = git::base_branch(&root)?;
+    // Never delete the base branch or whatever the main worktree has checked out.
+    let main_branch = git::worktree_list(&root)?
+        .into_iter()
+        .next()
+        .and_then(|m| m.branch);
     let merged = match &w.branch {
+        Some(b) if *b == base || Some(b) == main_branch.as_ref() => false,
         Some(b) => git::is_merged(&root, b, &base)?,
         None => false,
     };
@@ -523,7 +562,7 @@ pub fn remove_with(
                 Err(e) => eprintln!("kept branch {b}: {e:#}"),
             }
         } else {
-            eprintln!("kept branch {b}: not merged into {base}");
+            eprintln!("kept branch {b}: the base/main branch or not merged into {base}");
         }
     }
     state::update(STORE, |m: &mut Registry| {

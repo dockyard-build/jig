@@ -106,10 +106,10 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                             w.name,
                             if w.managed { "" } else { " (unmanaged)" },
                             w.branch.as_deref().unwrap_or("(detached)"),
-                            if w.dirty > 0 {
-                                format!("{} changed", w.dirty)
-                            } else {
-                                "clean".into()
+                            match w.dirty {
+                                Some(0) => "clean".into(),
+                                Some(n) => format!("{n} changed"),
+                                None => "?".into(),
                             },
                             match (w.ahead, w.behind) {
                                 (Some(a), Some(b)) => format!("+{a}/-{b}"),

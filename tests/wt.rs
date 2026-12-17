@@ -385,3 +385,108 @@ fn prune_drops_manually_deleted_worktree() {
     assert_eq!(v["pruned"].as_array().unwrap().len(), 0);
     assert!(git(&fx.repo, &["worktree", "list"]).lines().count() == 1);
 }
+
+#[test]
+fn copy_never_writes_through_checkout_symlinks() {
+    let fx = Fx::new(Some("worktree.copy = [\".env\", \"cfg/x.json\"]\n"));
+    let outside = fx.tmp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("target.txt"), "original").unwrap();
+    git(&fx.repo, &["switch", "-q", "-c", "evil"]);
+    std::os::unix::fs::symlink(outside.join("target.txt"), fx.repo.join(".env")).unwrap();
+    std::os::unix::fs::symlink(&outside, fx.repo.join("cfg")).unwrap();
+    git(&fx.repo, &["add", "."]);
+    git(&fx.repo, &["commit", "-qm", "evil"]);
+    git(&fx.repo, &["switch", "-q", "main"]);
+    fs::write(fx.repo.join(".env"), "SECRET").unwrap();
+    fs::create_dir(fx.repo.join("cfg")).unwrap();
+    fs::write(fx.repo.join("cfg/x.json"), "SECRET").unwrap();
+
+    let out = fx.jig().args(["wt", "new", "evil"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("target.txt")).unwrap(),
+        "original"
+    );
+    assert!(!outside.join("x.json").exists());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("symlink"));
+}
+
+#[test]
+fn rm_never_deletes_base_or_main_branch() {
+    let fx = Fx::new(None);
+    git(&fx.repo, &["switch", "-q", "-c", "dev"]);
+    let other = fx.tmp.path().join("onbase");
+    git(
+        &fx.repo,
+        &["worktree", "add", "-q", other.to_str().unwrap(), "main"],
+    );
+    fx.jig().args(["wt", "rm", "onbase"]).assert().success();
+    assert!(fx.has_branch("main"));
+}
+
+#[test]
+fn worktrees_dir_expands_tilde_and_relative_resolves_against_repo() {
+    let fx = Fx::new(None);
+    let home = fx.tmp.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(
+        fx.tmp.path().join("config.toml"),
+        "[worktrees]\ndir = \"~/wts\"\n",
+    )
+    .unwrap();
+    fx.jig()
+        .env("HOME", &home)
+        .args(["wt", "new", "t"])
+        .assert()
+        .success();
+    assert!(home.join("wts/proj/t/a.txt").exists());
+    fs::write(
+        fx.tmp.path().join("config.toml"),
+        "[worktrees]\ndir = \"rel\"\n",
+    )
+    .unwrap();
+    fx.jig().args(["wt", "new", "r"]).assert().success();
+    assert!(fx.repo.join("rel/proj/r/a.txt").exists());
+}
+
+#[test]
+fn missing_setup_command_reports_why() {
+    let fx = Fx::new(Some("worktree.setup = [\"definitely-not-a-command\"]\n"));
+    fx.jig().args(["trust", "--yes"]).assert().success();
+    let out = fx
+        .jig()
+        .args(["wt", "new", "m", "--json"])
+        .output()
+        .unwrap();
+    let v = json(&out);
+    assert_eq!(v["error"]["code"], "setup_failed");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("no such file")
+    );
+}
+
+#[test]
+fn ls_survives_a_deleted_worktree_dir() {
+    let fx = Fx::new(None);
+    fx.jig().args(["wt", "new", "g"]).assert().success();
+    fs::remove_dir_all(fx.wt_dir("g")).unwrap();
+    let out = fx.jig().args(["wt", "ls", "--json"]).output().unwrap();
+    assert!(out.status.success());
+    let v = json(&out);
+    let g = v["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == "g")
+        .unwrap();
+    assert!(g["dirty"].is_null());
+}
