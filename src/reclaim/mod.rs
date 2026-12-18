@@ -69,6 +69,8 @@ pub struct Report {
     pub idle_days: u64,
     pub repos: usize,
     pub seconds: u64,
+    /// Process working directories could be listed. When false nothing is `safe`.
+    pub in_use_checked: bool,
     /// Sorted by `reclaimable`, largest first.
     pub items: Vec<Item>,
     /// Why some node_modules are real copies instead of shared clones.
@@ -77,8 +79,9 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 
-/// Per class: (class, items, reclaimable bytes). A build folder inside a worktree of the same
-/// class is already counted in that worktree's bytes.
+/// Per class: (class, items, reclaimable bytes), each byte counted once. Build output inside a
+/// safe worktree goes with the worktree (removing it removes them); inside any other worktree it
+/// counts in its own class and comes off the worktree's bytes.
 pub fn totals(r: &Report) -> Vec<(Class, usize, u64)> {
     let wt_class: HashMap<&Path, Class> = r
         .items
@@ -86,21 +89,91 @@ pub fn totals(r: &Report) -> Vec<(Class, usize, u64)> {
         .filter(|i| i.kind == ItemKind::Worktree)
         .map(|i| (i.path.as_path(), i.class))
         .collect();
+    let owned_by = |w: &Path| -> u64 {
+        r.items
+            .iter()
+            .filter(|i| i.kind == ItemKind::Build && i.owner.as_deref() == Some(w))
+            .map(|i| i.reclaimable)
+            .sum()
+    };
+    let bytes = |i: &Item| -> Option<u64> {
+        match i.kind {
+            ItemKind::Worktree if i.class == Class::Safe => Some(i.reclaimable),
+            ItemKind::Worktree => Some(i.reclaimable.saturating_sub(owned_by(&i.path))),
+            ItemKind::Build
+                if i.owner.as_deref().and_then(|o| wt_class.get(o)) == Some(&Class::Safe) =>
+            {
+                None
+            }
+            _ => Some(i.reclaimable),
+        }
+    };
     [Class::Safe, Class::Review, Class::Keep]
         .into_iter()
         .map(|c| {
-            let of: Vec<&Item> = r
+            let of: Vec<u64> = r
                 .items
                 .iter()
                 .filter(|i| i.class == c)
-                .filter(|i| {
-                    i.owner
-                        .as_deref()
-                        .and_then(|o| wt_class.get(o))
-                        .is_none_or(|oc| *oc != c)
-                })
+                .filter_map(bytes)
                 .collect();
-            (c, of.len(), of.iter().map(|i| i.reclaimable).sum())
+            (c, of.len(), of.iter().sum())
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn it(kind: ItemKind, path: &str, owner: Option<&str>, class: Class, bytes: u64) -> Item {
+        Item {
+            kind,
+            path: path.into(),
+            repo: "/r".into(),
+            owner: owner.map(PathBuf::from),
+            branch: None,
+            size: bytes,
+            reclaimable: bytes,
+            shared: false,
+            age_days: 0,
+            class,
+            reason: String::new(),
+            last_commit: None,
+            build_bytes: None,
+            facts: None,
+        }
+    }
+
+    fn report(items: Vec<Item>) -> Report {
+        Report {
+            roots: vec![],
+            idle_days: 14,
+            repos: 1,
+            seconds: 0,
+            in_use_checked: true,
+            items,
+            findings: vec![],
+            notes: vec![],
+        }
+    }
+
+    #[test]
+    fn totals_count_each_byte_once() {
+        let get = |r: &Report, c: Class| totals(r).into_iter().find(|t| t.0 == c).unwrap();
+        // A safe worktree is removed whole: its build output is inside its bytes.
+        let r = report(vec![
+            it(ItemKind::Worktree, "/r/w", None, Class::Safe, 100),
+            it(ItemKind::Build, "/r/w/.next", Some("/r/w"), Class::Safe, 30),
+        ]);
+        assert_eq!(get(&r, Class::Safe), (Class::Safe, 1, 100));
+        // A worktree kept for review: its idle build output is safe on its own, counted once.
+        let r = report(vec![
+            it(ItemKind::Worktree, "/r/w", None, Class::Review, 100),
+            it(ItemKind::Build, "/r/w/.next", Some("/r/w"), Class::Safe, 30),
+            it(ItemKind::Build, "/r/.next", Some("/r"), Class::Safe, 5),
+        ]);
+        assert_eq!(get(&r, Class::Safe), (Class::Safe, 2, 35));
+        assert_eq!(get(&r, Class::Review), (Class::Review, 1, 70));
+    }
 }

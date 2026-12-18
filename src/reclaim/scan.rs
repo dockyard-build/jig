@@ -15,7 +15,7 @@ use super::{
     classify_worktree,
 };
 use crate::clutter::{age_days, dev, newest, usable_roots};
-use crate::util::{git_cmd, stdout_within};
+use crate::util::{git_cmd, output_within, stdout_within};
 
 /// Rebuildable folders. `dist` and `target` count only when git ignores them (they can be source).
 const BUILD_NAMES: &[&str] = &["node_modules", ".next", ".turbo", "dist", "target"];
@@ -166,28 +166,32 @@ fn walk_repos(dir: &Path, depth: usize, level: usize, out: &mut Vec<PathBuf>) {
 
 /// Every process's cwd, or None when they can't be listed.
 fn process_cwds() -> Option<Vec<PathBuf>> {
-    if cfg!(target_os = "linux") {
-        let rd = fs::read_dir("/proc").ok()?;
-        return Some(
-            rd.flatten()
-                .filter_map(|e| fs::read_link(e.path().join("cwd")).ok())
-                .collect(),
-        );
-    }
-    if !on_path("lsof") {
-        return None;
-    }
-    let out = stdout_within(
-        Command::new("lsof").args(["-a", "-d", "cwd", "-Fn"]),
-        Duration::from_secs(60),
-    )?;
-    Some(
+    let cwds: Vec<PathBuf> = if cfg!(target_os = "linux") {
+        fs::read_dir("/proc")
+            .ok()?
+            .flatten()
+            .filter_map(|e| fs::read_link(e.path().join("cwd")).ok())
+            .collect()
+    } else {
+        if !on_path("lsof") {
+            return None;
+        }
+        let (ok, out) = output_within(
+            Command::new("lsof").args(["-a", "-d", "cwd", "-Fn"]),
+            Duration::from_secs(60),
+        )?;
+        if !ok {
+            return None;
+        }
         out.lines()
             .filter_map(|l| l.strip_prefix('n'))
             .filter(|p| p.starts_with('/'))
             .map(PathBuf::from)
-            .collect(),
-    )
+            .collect()
+    };
+    // A listing that misses our own cwd is broken or filtered: in-use is unknown, not "none".
+    let own = std::env::current_dir().ok()?.canonicalize().ok()?;
+    cwds.contains(&own).then_some(cwds)
 }
 
 #[derive(Debug, Default)]
@@ -283,14 +287,22 @@ fn pull_requests(repo: &Path) -> Option<Prs> {
                 "--limit",
                 "300",
                 "--json",
-                "headRefName,state,headRefOid",
+                "headRefName,state,headRefOid,isCrossRepository",
             ])
             .current_dir(repo),
         gh_timeout(),
     )?;
-    let list: Vec<serde_json::Value> = serde_json::from_str(&out).ok()?;
+    parse_prs(&out)
+}
+
+fn parse_prs(json: &str) -> Option<Prs> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(json).ok()?;
     let mut m: Prs = HashMap::new();
     for p in list {
+        // A fork's PR names its own branch: it says nothing about a branch of ours.
+        if p["isCrossRepository"].as_bool() == Some(true) {
+            continue;
+        }
         let (Some(head), Some(state)) = (p["headRefName"].as_str(), p["state"].as_str()) else {
             continue;
         };
@@ -343,13 +355,23 @@ fn harmless(rel: &str) -> bool {
     BUILD_NAMES.contains(&name) || HARMLESS.contains(&name) || name.ends_with(".tsbuildinfo")
 }
 
-/// Same type and content (files byte for byte, dirs recursively, links by target).
-fn same_tree(a: &Path, b: &Path) -> bool {
+/// Most bytes of ignored files compared against the main checkout per worktree; past it, the
+/// rest counts as local (review).
+const COMPARE_BUDGET: u64 = 64 << 20;
+
+/// Same type and content (files byte for byte, dirs recursively, links by target), spending at
+/// most `budget` bytes of file reads. Entries that are, or contain, a linked worktree in `skip`
+/// are left out (the main checkout's `.claude/worktrees/` holds every agent worktree).
+fn same_tree(a: &Path, b: &Path, skip: &[PathBuf], budget: &mut u64) -> bool {
     let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else {
         return false;
     };
     if ma.is_file() && mb.is_file() {
-        return ma.len() == mb.len() && fs::read(a).ok() == fs::read(b).ok();
+        if ma.len() != mb.len() || ma.len() > *budget {
+            return false;
+        }
+        *budget -= ma.len();
+        return fs::read(a).ok() == fs::read(b).ok();
     }
     if ma.file_type().is_symlink() && mb.file_type().is_symlink() {
         return fs::read_link(a).ok() == fs::read_link(b).ok();
@@ -360,6 +382,10 @@ fn same_tree(a: &Path, b: &Path) -> bool {
                 .ok()?
                 .flatten()
                 .map(|e| e.file_name())
+                .filter(|n| {
+                    let p = d.join(n);
+                    !skip.iter().any(|s| s.starts_with(&p))
+                })
                 .collect();
             v.sort();
             Some(v)
@@ -367,21 +393,26 @@ fn same_tree(a: &Path, b: &Path) -> bool {
         let (Some(na), Some(nb)) = (names(a), names(b)) else {
             return false;
         };
-        return na == nb && na.iter().all(|n| same_tree(&a.join(n), &b.join(n)));
+        return na == nb
+            && na
+                .iter()
+                .all(|n| same_tree(&a.join(n), &b.join(n), skip, budget));
     }
     false
 }
 
 /// Dirty, and the ignored paths that would be lost (C4), from one `git status`.
-fn status(wt: &Path, main: &Path) -> Option<(bool, Vec<String>)> {
+fn status(wt: &Path, main: &Path, linked: &[PathBuf]) -> Option<(bool, Vec<String>)> {
     let out = git_out(wt, &["status", "--porcelain", "-z", "--ignored"])?;
     let mut dirty = false;
     let mut local = vec![];
+    let mut budget = COMPARE_BUDGET;
     let mut fields = out.split('\0').filter(|f| !f.is_empty());
     while let Some(f) = fields.next() {
         let (xy, path) = f.split_at(f.len().min(3));
         if xy.starts_with("!!") {
-            if !harmless(path) && !same_tree(&wt.join(path), &main.join(path)) {
+            if !harmless(path) && !same_tree(&wt.join(path), &main.join(path), linked, &mut budget)
+            {
                 local.push(path.trim_end_matches('/').to_string());
             }
         } else {
@@ -400,14 +431,14 @@ struct WtScan {
     activity: Option<SystemTime>,
 }
 
-fn scan_worktree(e: &WtEntry, rs: &RepoScan, idle_days: u64) -> WtScan {
+fn scan_worktree(e: &WtEntry, rs: &RepoScan, linked: &[PathBuf], idle_days: u64) -> WtScan {
     let wt = &e.path;
     let (last_commit, reflog) = times(wt);
     let activity = last_commit
         .map(|s| UNIX_EPOCH + Duration::from_secs(s))
         .max(reflog);
     // Unknown status counts as dirty: never safe.
-    let (dirty, ignored_local) = status(wt, &rs.repo).unwrap_or((true, vec![]));
+    let (dirty, ignored_local) = status(wt, &rs.repo, linked).unwrap_or((true, vec![]));
     let pr = e.branch.as_ref().and_then(|b| rs.prs.as_ref()?.get(b));
     let unpushed = if rs.has_remote {
         git_out(wt, &["rev-list", "--count", "@{u}..HEAD"])
@@ -524,12 +555,16 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
     let roots = usable_roots(roots);
     let repos = find_repos(&roots, opts.depth);
     let mut notes = vec![];
-    let cwds = process_cwds().unwrap_or_else(|| {
+    let cwds = process_cwds();
+    let in_use_checked = cwds.is_some();
+    if !in_use_checked {
         notes.push(
-            "could not list process working directories (lsof missing?): in-use not checked".into(),
+            "could not list process working directories (lsof failed or missing): nothing is \
+             marked safe"
+                .into(),
         );
-        vec![]
-    });
+    }
+    let cwds = cwds.unwrap_or_default();
     let want_wts = opts.only != Some(Only::Builds);
     let repo_scans = par_map(&repos, |r| scan_repo(r, want_wts));
 
@@ -577,9 +612,10 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
             }
         }
     }
+    let linked_paths: Vec<PathBuf> = linked.iter().map(|(_, e)| e.path.clone()).collect();
     let wt_scans = if want_wts {
         par_map(&linked, |(ri, e)| {
-            Some(scan_worktree(e, &repo_scans[*ri], idle_days))
+            Some(scan_worktree(e, &repo_scans[*ri], &linked_paths, idle_days))
         })
     } else {
         linked.iter().map(|_| None).collect()
@@ -752,6 +788,16 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
             facts: Some(s.facts),
         });
     }
+    if !in_use_checked {
+        // A process could be using any of it: nothing is safe until that can be checked.
+        for i in items
+            .iter_mut()
+            .filter(|i| i.class == Class::Safe && i.kind != ItemKind::StaleRegistration)
+        {
+            i.class = Class::Review;
+            i.reason = format!("in-use check unavailable ({})", i.reason);
+        }
+    }
     items.retain(|i| match opts.only {
         Some(Only::Worktrees) => i.kind != ItemKind::Build,
         Some(Only::Builds) => i.kind == ItemKind::Build,
@@ -768,6 +814,7 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
         idle_days,
         repos: repos.len(),
         seconds: t0.elapsed().as_secs(),
+        in_use_checked,
         items,
         findings,
         notes,
@@ -804,5 +851,38 @@ mod tests {
             walk,
             vec![t.join("a"), t.join("b c/d"), t.join("e/.hidden/f")]
         );
+    }
+
+    #[test]
+    fn same_tree_stops_at_its_byte_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        for d in [&a, &b] {
+            fs::create_dir_all(d.join("sub")).unwrap();
+            fs::write(d.join("sub/f"), "same bytes").unwrap();
+        }
+        assert!(same_tree(&a, &b, &[], &mut 1024));
+        assert!(
+            !same_tree(&a, &b, &[], &mut 4),
+            "over the budget counts as different"
+        );
+        fs::write(b.join("sub/f"), "other byte").unwrap();
+        assert!(!same_tree(&a, &b, &[], &mut 1024));
+    }
+
+    #[test]
+    fn fork_prs_are_ignored() {
+        let prs = parse_prs(
+            r#"[{"headRefName":"main","state":"MERGED","headRefOid":"a","isCrossRepository":true},
+                {"headRefName":"feat","state":"CLOSED","headRefOid":"b","isCrossRepository":false},
+                {"headRefName":"feat","state":"OPEN","headRefOid":"c"}]"#,
+        )
+        .unwrap();
+        assert!(
+            !prs.contains_key("main"),
+            "a fork's branch named main says nothing about ours"
+        );
+        assert_eq!(prs["feat"].0, PrState::Open);
+        assert_eq!(prs["feat"].1, vec!["b".to_string(), "c".to_string()]);
     }
 }

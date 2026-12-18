@@ -30,6 +30,11 @@ pub fn run_cmd_err(cmd: &mut Command) -> Result<()> {
 /// Run `cmd` with stdin and stderr closed and return its stdout, or None if it can't start or
 /// takes longer than `limit` (then it is killed). For quick probes like `--jig-describe`.
 pub fn stdout_within(cmd: &mut Command, limit: Duration) -> Option<String> {
+    output_within(cmd, limit).map(|(_, out)| out)
+}
+
+/// Like [`stdout_within`], plus whether the command exited zero.
+pub fn output_within(cmd: &mut Command, limit: Duration) -> Option<(bool, String)> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -47,8 +52,8 @@ pub fn stdout_within(cmd: &mut Command, limit: Duration) -> Option<String> {
     if body.is_err() {
         let _ = child.kill();
     }
-    let _ = child.wait();
-    body.ok()
+    let ok = child.wait().is_ok_and(|s| s.success());
+    body.ok().map(|b| (ok, b))
 }
 
 /// Parse `500ms`, `10s`, `2m`, `1h` (a bare number means seconds). Used as a clap value_parser.

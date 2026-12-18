@@ -11,6 +11,8 @@ use assert_cmd::Command;
 use serde_json::Value;
 
 const OLD: &str = "2020-01-01T00:00:00Z";
+/// A working lsof always lists the caller's own cwd.
+const HEALTHY_LSOF: &str = r#"printf 'p1\nfcwd\nn%s\n' "$PWD""#;
 
 fn old(p: &Path) {
     let t = SystemTime::now() - Duration::from_secs(90 * 86_400);
@@ -45,7 +47,7 @@ impl Fx {
         let fx = Fx { tmp, root };
         fx.roots(&[&fx.root]);
         fx.fake("gh", "echo '[]'");
-        fx.fake("lsof", "true");
+        fx.fake("lsof", HEALTHY_LSOF);
         fx
     }
 
@@ -260,7 +262,10 @@ fn reclaim_marks_a_worktree_with_a_live_cwd_as_keep() {
     fx.idle(&repo);
     fx.fake(
         "lsof",
-        &format!("printf 'p42\\nfcwd\\nn{}/src\\n'", wt.display()),
+        &format!(
+            "{HEALTHY_LSOF}; printf 'p42\\nfcwd\\nn{}/src\\n'",
+            wt.display()
+        ),
     );
     let r = fx.report();
     let w = item(&r, &wt);
@@ -410,6 +415,11 @@ fn ignored_env_not_in_main_is_review() {
     fs::write(differs.join(".env.local"), "SECRET=only-here").unwrap();
     fs::write(repo.join(".env.local"), "SECRET=main").unwrap();
     fs::write(same.join(".env.local"), "SECRET=main").unwrap();
+    // main's .claude/ also holds every linked worktree: that must not count as a difference.
+    for d in [&repo, &same, &differs] {
+        fs::create_dir_all(d.join(".claude")).unwrap();
+        fs::write(d.join(".claude/settings.local.json"), "{}").unwrap();
+    }
     fx.idle(&repo);
 
     let r = fx.report();
@@ -455,4 +465,62 @@ fn json_is_one_document() {
         assert!(doc.get(k).is_some(), "missing {k}: {doc:#}");
     }
     assert_eq!(doc["idle_days"], 14);
+}
+
+#[test]
+fn unknown_in_use_is_never_safe() {
+    for lsof in [
+        format!("{HEALTHY_LSOF}; exit 1"), // failed
+        "true".to_string(),                // listed nothing, not even our own cwd
+    ] {
+        let fx = Fx::new();
+        let repo = fx.repo("app", true, &[("package.json", "{}")]);
+        let wt = fx.wt(&repo, "merged");
+        fs::create_dir_all(repo.join(".next/cache")).unwrap();
+        fs::write(repo.join(".next/cache/a"), "x").unwrap();
+        old_tree(&repo.join(".next"));
+        fx.idle(&repo);
+        fx.fake("lsof", &lsof);
+        let r = fx.report();
+        assert_eq!(r["in_use_checked"], false, "{lsof}: {r:#}");
+        for p in [wt.clone(), repo.join(".next")] {
+            let i = item(&r, &p);
+            assert_eq!(i["class"], "review", "{lsof}: {i:#}");
+            assert!(
+                i["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("in-use check unavailable"),
+                "{i:#}"
+            );
+        }
+    }
+    let fx = Fx::new();
+    fx.repo("app", true, &[]);
+    assert_eq!(fx.report()["in_use_checked"], true);
+}
+
+#[test]
+fn old_commit_with_a_fresh_checkout_is_keep() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "fresh");
+    fx.idle(&repo);
+    // The commit is from 2020, but the worktree was checked out just now (reflog is fresh).
+    let reflog = fx.git(
+        &wt,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "logs/HEAD",
+        ],
+    );
+    fs::File::open(reflog)
+        .unwrap()
+        .set_modified(SystemTime::now())
+        .unwrap();
+    let w = fx.report();
+    let w = item(&w, &wt);
+    assert_eq!(w["class"], "keep", "{w:#}");
 }
