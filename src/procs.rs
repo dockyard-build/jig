@@ -422,7 +422,11 @@ impl WorktreeState {
                 });
             }
             match i.kind {
-                ItemKind::StaleRegistration => gone.push(i.path.clone()),
+                // A prunable registration whose directory still exists is not gone.
+                ItemKind::StaleRegistration if fs::symlink_metadata(&i.path).is_err() => {
+                    gone.push(i.path.clone())
+                }
+                ItemKind::StaleRegistration => {}
                 ItemKind::Worktree => checkouts.push(Checkout {
                     path: i.path.clone(),
                     linked: true,
@@ -474,7 +478,11 @@ pub fn candidates(
         if protected(procs, p) {
             continue;
         }
-        let gone = state.gone.iter().any(|g| cwd.starts_with(g));
+        // Re-checked now: the scan may be stale and the directory back.
+        let gone = state
+            .gone
+            .iter()
+            .any(|g| cwd.starts_with(g) && fs::symlink_metadata(g).is_err());
         let co = state
             .checkouts
             .iter()
@@ -793,6 +801,32 @@ mod tests {
             run(&procs, &seen(&procs, 60), &budgets(), &s),
             vec![KillReason::WorktreeDone]
         );
+    }
+
+    #[test]
+    fn gone_path_that_exists_again_is_not_a_candidate() {
+        // The scan saw the directory gone, but it is back by the time the guard acts.
+        let d = tempfile::tempdir().unwrap();
+        let wt = d.path().join("wt");
+        fs::create_dir(&wt).unwrap();
+        let mut sh = p(50, 1, "sh", wt.to_str().unwrap());
+        sh.argv = vec!["sh".into(), "-c".into(), "pnpm dev".into()];
+        let procs = [sh, p(10, 50, "node", wt.to_str().unwrap())];
+        let s = WorktreeState {
+            checkouts: vec![],
+            gone: vec![wt.clone()],
+        };
+        let h = seen(&procs, 60);
+        let got = candidates(
+            &procs,
+            &[d.path().into()],
+            &h,
+            &budgets(),
+            &s,
+            &HashSet::new(),
+            NOW,
+        );
+        assert!(got.is_empty());
     }
 
     #[test]

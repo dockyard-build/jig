@@ -2,7 +2,6 @@
 //! scan is only a list of candidates.
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -84,16 +83,11 @@ pub fn log_path() -> Result<PathBuf> {
 }
 
 fn log(item: &Item, o: &Outcome) -> Result<()> {
-    let p = log_path()?;
-    if let Some(d) = p.parent() {
-        fs::create_dir_all(d)?;
-    }
     let line = json!({
         "time": crate::worktree::now_rfc3339(), "kind": o.kind, "path": o.path,
         "branch": item.branch, "estimate": o.estimate, "freed": o.freed, "result": o.result,
     });
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(&p)?;
-    writeln!(f, "{line}").with_context(|| format!("writing {}", p.display()))
+    crate::util::append_log(&log_path()?, &line.to_string())
 }
 
 /// Remove the selected items. Worktrees go first (their build output goes with them). With

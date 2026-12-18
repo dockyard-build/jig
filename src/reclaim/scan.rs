@@ -729,26 +729,38 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
                         ));
                     }
                 }
-                _ => stale.push(Item {
-                    kind: ItemKind::StaleRegistration,
-                    path: e.path.clone(),
-                    repo: rs.repo.clone(),
-                    owner: None,
-                    branch: e.branch.clone(),
-                    size: 0,
-                    reclaimable: 0,
-                    shared: false,
-                    age_days: 0,
-                    class: if e.locked { Class::Keep } else { Class::Safe },
-                    reason: if e.locked {
-                        "directory is gone, but the registration is locked".into()
-                    } else {
-                        "directory is gone; `git worktree prune` forgets it".into()
-                    },
-                    last_commit: None,
-                    build_bytes: None,
-                    facts: None,
-                }),
+                _ => {
+                    // Prunable but still on disk: not gone, and pruning would orphan it.
+                    let present = fs::symlink_metadata(&e.path).is_ok();
+                    stale.push(Item {
+                        kind: ItemKind::StaleRegistration,
+                        path: e.path.clone(),
+                        repo: rs.repo.clone(),
+                        owner: None,
+                        branch: e.branch.clone(),
+                        size: 0,
+                        reclaimable: 0,
+                        shared: false,
+                        age_days: 0,
+                        class: if e.locked || present {
+                            Class::Keep
+                        } else {
+                            Class::Safe
+                        },
+                        reason: if present {
+                            "registration is prunable but the directory still exists; check it by \
+                         hand"
+                                .into()
+                        } else if e.locked {
+                            "directory is gone, but the registration is locked".into()
+                        } else {
+                            "directory is gone; `git worktree prune` forgets it".into()
+                        },
+                        last_commit: None,
+                        build_bytes: None,
+                        facts: None,
+                    })
+                }
             }
         }
     }

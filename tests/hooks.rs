@@ -400,6 +400,52 @@ fn worktree_create_is_idempotent_and_rolls_back() {
     );
 }
 
+#[test]
+fn failed_create_keeps_a_record_it_did_not_make() {
+    let fx = Fx::new();
+    let repo = fx.repo();
+    // `jig wt new` made worktree-clash; it now lives elsewhere, and the registry says so.
+    let out = fx
+        .jig(&repo)
+        .args(["wt", "new", "worktree-clash", "--no-setup"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", err(&out));
+    let old = last_line(&out);
+    let moved = fx.base().join("work/moved-clash");
+    fx.git(
+        &repo,
+        &[
+            "worktree",
+            "move",
+            old.to_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+    );
+    let state = fx.base().join("state");
+    let reg = fs::read_to_string(state.join("worktrees.json")).unwrap();
+    let reg = reg.replace(old.to_str().unwrap(), moved.to_str().unwrap());
+    fs::write(state.join("worktrees.json"), &reg).unwrap();
+    let ports = fs::read_to_string(state.join("ports.json")).unwrap();
+    assert!(ports.contains("worktree-clash"), "{ports}");
+
+    // The agent asks for "clash": its branch is checked out elsewhere, so creation fails.
+    let input = json!({"name": "clash", "cwd": repo}).to_string();
+    let out = fx.hook(&repo, "worktree-create", &input);
+    assert!(!out.status.success(), "{}", err(&out));
+    assert_eq!(
+        fs::read_to_string(state.join("worktrees.json")).unwrap(),
+        reg,
+        "the existing record was touched"
+    );
+    assert_eq!(
+        fs::read_to_string(state.join("ports.json")).unwrap(),
+        ports,
+        "the existing port block was released"
+    );
+    assert!(moved.join("index.js").exists());
+}
+
 fn commands(hooks: &Value, event: &str) -> Vec<String> {
     hooks[event]
         .as_array()

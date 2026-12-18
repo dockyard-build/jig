@@ -292,6 +292,59 @@ fn wt_done_keeps_dirty_worktree_and_exits_1() {
 }
 
 #[test]
+fn wt_done_spares_the_agents_own_mcp_servers() {
+    let fx = Fx::new();
+    let repo = fx.repo();
+    let wt = fx.wt(&repo, "agentic");
+    fs::write(wt.join("notes.txt"), "unsaved").unwrap();
+    // A fake `claude` (bash under that name, orphaned so no app above it shields its children)
+    // with a `node` child it started directly, as an agent starts its MCP servers.
+    let script = fx.base().join("agent.sh");
+    fs::write(
+        &script,
+        "\"$1\" 300 >/dev/null 2>&1 &\necho $! > \"$2\"\nwait\n",
+    )
+    .unwrap();
+    let pidfile = fx.base().join("mcp.pid");
+    let out = Std::new("/bin/bash")
+        .args([
+            "-c",
+            r#"exec -a claude /bin/bash "$0" "$1" "$2" >/dev/null 2>&1 & echo $!"#,
+        ])
+        .arg(&script)
+        .arg(fx.base().join("node"))
+        .arg(&pidfile)
+        .current_dir(&wt)
+        .output()
+        .unwrap();
+    let agent_pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    let (agent, mcp) = loop {
+        let pid = fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        let all = procs::snapshot();
+        let find = |n| all.iter().find(|p| p.pid == n).cloned();
+        if let (Some(a), Some(m)) = (find(agent_pid), pid.and_then(find)) {
+            break (Spawned(a), Spawned(m));
+        }
+        assert!(Instant::now() < until, "the fake agent never showed up");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(mcp.0.ppid, agent.0.pid);
+    let dev = fx.node_in(&wt);
+
+    let out = fx
+        .jig_in(&repo)
+        .args(["wt", "done", "agentic"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "dirty: kept");
+    assert!(wait_gone(dev.0.pid), "the dev process is still running");
+    assert!(alive(mcp.0.pid), "the agent's MCP server was stopped");
+}
+
+#[test]
 fn wt_done_remove_takes_a_clean_unmerged_worktree() {
     let fx = Fx::new();
     let repo = fx.repo();
@@ -326,6 +379,24 @@ fn wt_done_remove_takes_a_clean_unmerged_worktree() {
     assert_eq!(v["branch_deleted"], false, "an unmerged branch is kept");
     assert!(!wt.exists());
     assert_eq!(fx.git(&repo, &["branch", "--list", "side"]), "side");
+}
+
+#[test]
+fn wt_done_remove_without_a_remote_points_at_rm_force() {
+    let fx = Fx::new();
+    let repo = fx.repo();
+    fx.git(&repo, &["remote", "remove", "origin"]);
+    let wt = fx.wt(&repo, "local");
+    let out = fx
+        .jig_in(&repo)
+        .args(["wt", "done", "local", "--remove"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("push state unknown"), "{stdout}");
+    assert!(stdout.contains("jig wt rm --force"), "{stdout}");
+    assert!(wt.exists());
 }
 
 #[test]

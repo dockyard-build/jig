@@ -7,6 +7,28 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 
 /// Run a child process with inherited stdio; error if it can't start or exits non-zero.
+/// Logs are rotated past this size, keeping one old file (`<name>.1`).
+pub const LOG_MAX: u64 = 5 << 20;
+
+/// Append one line to the log at `path`, first moving it to `<path>.1` if it is past
+/// [`LOG_MAX`].
+pub fn append_log(path: &std::path::Path, line: &str) -> Result<()> {
+    use std::io::Write;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_MAX) {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        std::fs::rename(path, old)?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(f, "{line}").with_context(|| format!("writing {}", path.display()))
+}
+
 pub fn run_cmd(cmd: &mut Command) -> Result<()> {
     let prog = cmd.get_program().to_string_lossy().into_owned();
     let status = cmd.status().map_err(|e| match e.kind() {

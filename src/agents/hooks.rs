@@ -235,11 +235,14 @@ fn write_json(path: &Path, v: &Value) -> Result<()> {
     write(path, &(serde_json::to_string_pretty(v)? + "\n"))
 }
 
-/// None: no skill file; Some(true): ours.
+/// None: no skill file; Some(true): ours. Any other read error (permissions, not UTF-8) is
+/// foreign: never overwritten or removed.
 fn skill_is_ours(path: &Path) -> Option<bool> {
-    fs::read_to_string(path)
-        .ok()
-        .map(|s| s.lines().any(|l| l.starts_with(MARKER)))
+    match fs::read_to_string(path) {
+        Ok(s) => Some(s.lines().any(|l| l.starts_with(MARKER))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(false),
+    }
 }
 
 pub fn install(agent: Agent, dry_run: bool) -> Result<Change> {
@@ -353,6 +356,18 @@ mod tests {
         assert_eq!(back, mine);
         // Map equality ignores order, so compare the rendered text.
         assert_eq!(back.to_string(), mine.to_string(), "key order is kept");
+    }
+
+    #[test]
+    fn unreadable_skill_is_foreign() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("SKILL.md");
+        assert_eq!(skill_is_ours(&f), None);
+        // Not UTF-8, marker or not: never ours to overwrite or remove.
+        fs::write(&f, [MARKER.as_bytes(), b"\n\xff\xfe"].concat()).unwrap();
+        assert_eq!(skill_is_ours(&f), Some(false));
+        fs::write(&f, format!("{MARKER} -->\n")).unwrap();
+        assert_eq!(skill_is_ours(&f), Some(true));
     }
 
     #[test]

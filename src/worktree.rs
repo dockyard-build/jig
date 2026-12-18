@@ -457,6 +457,16 @@ pub fn tag(project: &Project, name: &str, fields: Map<String, Value>) -> Result<
     })
 }
 
+/// Set the record of the worktree called `name` (a rollback putting back what was there).
+pub fn put(project: &Project, name: &str, rec: WorktreeRecord) -> Result<()> {
+    state::update(STORE, |m: &mut Registry| {
+        m.entry(project.trust_key())
+            .or_default()
+            .insert(name.to_string(), rec);
+        Ok(())
+    })
+}
+
 /// Drop one registry entry (`sys clean`); the directory is not touched.
 pub fn forget(trust_key: &str, name: &str) -> Result<()> {
     state::update(STORE, |m: &mut Registry| {
@@ -718,7 +728,7 @@ pub fn done(project: &Project, name: Option<&str>, remove: bool, dry_run: bool) 
     let before = reclaim::free_bytes(&w.path).ok();
 
     // Asked for explicitly: dev processes go even under a recorded agent, but never the agents
-    // themselves or the chain that ran this.
+    // themselves, their MCP servers, or the chain that ran this.
     let all = procs::snapshot();
     let me = std::process::id();
     let mut spare = procs::ancestors(&all, me);
@@ -728,6 +738,7 @@ pub fn done(project: &Project, name: Option<&str>, remove: bool, dry_run: bool) 
     for p in procs::inside(&all, &w.path) {
         if procs::is_dev_tool(p)
             && !procs::editor_or_agent(&all, p)
+            && !procs::agent_spawned(&all, p)
             && !spare.contains(&p.pid)
             && procs::terminate(p, dry_run)?
         {
@@ -759,6 +770,11 @@ pub fn done(project: &Project, name: Option<&str>, remove: bool, dry_run: bool) 
         None
     } else if clean {
         Some(format!("{reason}; pass --remove to remove it anyway"))
+    } else if remove && facts.unpushed.is_none() {
+        Some(format!(
+            "{reason}; if the work is not needed, `{} wt rm --force` removes it",
+            brand::BIN
+        ))
     } else {
         Some(reason)
     };

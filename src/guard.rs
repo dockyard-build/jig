@@ -4,7 +4,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,13 +21,12 @@ use crate::output::JigError;
 use crate::paths::{self, Project};
 use crate::procs::{self, History, KillReason, Proc, WorktreeState};
 use crate::reclaim::{self, Class, ItemKind, Pick, Report, ScanOpts, Selection};
-use crate::util::human_bytes;
+use crate::util::{LOG_MAX, human_bytes};
 use crate::worktree::rfc3339;
 
 const GB: u64 = 1 << 30;
 /// An item, process or error acted on is left alone this long before it is tried again.
 const COOL_DOWN: Duration = Duration::from_secs(3600);
-const LOG_MAX: u64 = 5 << 20;
 /// Processes are sampled at most this often (the rules work in minutes and hours), except
 /// under memory pressure. ponytail: a constant; make it a budget if anyone needs it tighter.
 const PROC_EVERY: Duration = Duration::from_secs(30);
@@ -708,6 +706,7 @@ pub fn notify(title: &str, body: &str) {
     #[cfg(debug_assertions)]
     if let Some(p) = std::env::var_os("JIG_NOTIFY_LOG") {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(p) {
+            use std::io::Write as _;
             let _ = writeln!(f, "{}", json!({ "title": title, "body": body }));
         }
         return;
@@ -744,17 +743,9 @@ pub fn log_path() -> Result<PathBuf> {
 }
 
 fn log(now: SystemTime, a: &Action) -> Result<()> {
-    let p = log_path()?;
-    if let Some(d) = p.parent() {
-        fs::create_dir_all(d)?;
-    }
-    if fs::metadata(&p).is_ok_and(|m| m.len() > LOG_MAX) {
-        fs::rename(&p, p.with_extension("log.1"))?;
-    }
     let mut v = serde_json::to_value(a)?;
     v["time"] = time(unix(now)).into();
-    let mut f = OpenOptions::new().create(true).append(true).open(&p)?;
-    writeln!(f, "{v}").with_context(|| format!("writing {}", p.display()))
+    crate::util::append_log(&log_path()?, &v.to_string())
 }
 
 /// The last `n` lines of the guard log.
@@ -1135,15 +1126,18 @@ pub struct ServiceChange {
 
 /// The program the service runs: the `jig` on PATH when it is this same executable (so a
 /// Homebrew upgrade, which moves the versioned Cellar path, keeps working), else this
-/// executable's path as given, never resolved through symlinks.
+/// executable's path made absolute, never resolved through symlinks. Relative PATH entries are
+/// skipped.
 pub(crate) fn service_exe(current: &Path, path_var: Option<&std::ffi::OsStr>) -> PathBuf {
     let me = current.canonicalize().ok();
     path_var
         .into_iter()
         .flat_map(std::env::split_paths)
+        // A relative entry means something else once the service runs from another directory.
+        .filter(|d| d.is_absolute())
         .map(|d| d.join(brand::BIN))
         .find(|p| me.is_some() && p.canonicalize().ok() == me)
-        .unwrap_or_else(|| current.to_path_buf())
+        .unwrap_or_else(|| std::path::absolute(current).unwrap_or_else(|_| current.to_path_buf()))
 }
 
 /// Write the service file and start it; with `dry_run`, only say what would happen.
@@ -1260,6 +1254,21 @@ mod tests {
         let other = t.path().join("other");
         fs::write(&other, "").unwrap();
         assert_eq!(service_exe(&other, Some(&path)), other);
+    }
+
+    #[test]
+    fn service_exe_is_always_absolute() {
+        // A relative PATH entry that leads to this binary is skipped: the service runs elsewhere.
+        let t = tempfile::tempdir_in(".").unwrap();
+        let real = t.path().canonicalize().unwrap().join(brand::BIN);
+        fs::write(&real, "").unwrap();
+        let rel = Path::new(t.path().file_name().unwrap());
+        let path = std::env::join_paths([rel]).unwrap();
+        assert_eq!(service_exe(&real, Some(&path)), real);
+        // A relative current_exe is made absolute, without resolving symlinks.
+        let got = service_exe(Path::new("some/dir/jig"), None);
+        assert!(got.is_absolute(), "{got:?}");
+        assert!(got.ends_with("some/dir/jig"), "{got:?}");
     }
 
     #[test]

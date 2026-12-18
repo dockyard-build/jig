@@ -50,7 +50,7 @@ Every `guard.sample_secs` it reads free disk, memory pressure and dev processes.
 | `guard.disk_critical_gb` | 10 | Remove `safe` items: build output oldest first, then worktrees largest first, then `pnpm store prune`. |
 | `guard.disk_target_gb` | 30 | Stop removing at this much free space. |
 | `guard.cpu_percent`, `guard.cpu_minutes` | 90, 15 | A dev process busy this long, orphaned or in a linked worktree, is stopped. |
-| `guard.idle_hours` | 24 | An orphaned dev process, or one in a merged clean worktree, idle this long is stopped. |
+| `guard.idle_hours` | 24 | An orphaned dev process, or one in a merged clean worktree, idle this long is stopped. A dev process in a worktree whose directory is gone is stopped straight away, with no idle wait. |
 | `guard.sample_secs`, `guard.scan_mins`, `guard.idle_scan_mins` | 5, 10, 60 | Sampling and scan cadence. |
 | `guard.mode` | `auto` | `notify`: only notify and log what it would do. |
 

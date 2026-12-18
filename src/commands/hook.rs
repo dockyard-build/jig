@@ -137,11 +137,17 @@ fn create(ctx: &Ctx, raw: &str, agent: &str) -> Result<PathBuf> {
         ],
     )?;
     let existed = dir.exists();
+    // What was there before, so a rollback only undoes what this run made.
+    let before = Before {
+        record: worktree::record(&project, &name)?,
+        block: ports::blocks(&project)?.iter().any(|(w, _)| *w == name),
+        branch: branch_existed,
+    };
     let rec = match worktree::create_with(ctx, &project, &name, None, true) {
         Ok(r) => r,
         Err(e) => {
             if !existed {
-                rollback(&project, &root, &name, &dir, branch_existed);
+                rollback(&project, &root, &name, &dir, &before);
             }
             return Err(e);
         }
@@ -155,22 +161,35 @@ fn create(ctx: &Ctx, raw: &str, agent: &str) -> Result<PathBuf> {
     Ok(rec.path)
 }
 
-/// Undo a creation that failed part way: the worktree (it is ours and brand new), its registry
-/// entry and port block, and the branch if we made it and it has nothing of its own.
-fn rollback(project: &Project, root: &Path, name: &str, dir: &Path, branch_existed: bool) {
+/// What existed under the new worktree's name before this run.
+struct Before {
+    record: Option<worktree::WorktreeRecord>,
+    block: bool,
+    branch: bool,
+}
+
+/// Undo a creation that failed part way: the worktree (it is ours and brand new), and the
+/// registry entry, port block and branch only if this run made them (the branch also only if
+/// it has nothing of its own). A record that was there before is put back as it was.
+fn rollback(project: &Project, root: &Path, name: &str, dir: &Path, before: &Before) {
     let d = dir.to_string_lossy();
     if dir.exists() {
         let _ = git(&["worktree", "remove", "--force", &d], root);
     }
     let _ = git(&["worktree", "prune"], root);
-    if !branch_existed
+    if !before.branch
         && let Ok(base) = crate::git::base_branch(root)
         && git(&["rev-list", "--count", &format!("{base}..{name}")], root).is_ok_and(|n| n == "0")
     {
         let _ = git(&["branch", "-D", name], root);
     }
-    let _ = worktree::forget(&project.trust_key(), name);
-    let _ = ports::release(project, name);
+    let _ = match &before.record {
+        None => worktree::forget(&project.trust_key(), name),
+        Some(r) => worktree::put(project, name, r.clone()),
+    };
+    if !before.block {
+        let _ = ports::release(project, name);
+    }
     eprintln!("{}: rolled back the worktree {}", brand::BIN, dir.display());
 }
 

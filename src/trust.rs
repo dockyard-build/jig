@@ -45,7 +45,9 @@ pub fn fingerprint(project_toml: &toml::Table) -> String {
     if t.is_empty() {
         return String::new();
     }
-    // serde_json maps and toml tables are both key-sorted, so this is canonical.
+    // Canonical because the input is key-sorted: toml::Table is a BTreeMap (toml's
+    // preserve_order is off). serde_json keeps insertion order under preserve_order, so it
+    // serialises the keys in that same sorted order.
     let json = serde_json::to_string(&t).expect("toml table serialises to JSON");
     Sha256::digest(json.as_bytes())
         .iter()

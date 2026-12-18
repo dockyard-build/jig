@@ -466,6 +466,21 @@ fn stale_registrations_are_listed() {
 }
 
 #[test]
+fn prunable_registration_with_a_live_directory_is_not_called_gone() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "broken");
+    // Git marks it prunable (its gitdir file points nowhere) but the directory is still there.
+    fs::remove_file(wt.join(".git")).unwrap();
+    let r = fx.report();
+    let s = items(&r, "stale_registration");
+    assert_eq!(s.len(), 1, "{r:#}");
+    let reason = s[0]["reason"].as_str().unwrap();
+    assert!(!reason.contains("gone"), "{reason}");
+    assert_eq!(s[0]["class"], "keep", "{r:#}");
+}
+
+#[test]
 fn json_is_one_document() {
     let fx = Fx::new();
     let repo = fx.repo("app", true, &[]);
@@ -789,6 +804,25 @@ fn log_records_each_action() {
         l["estimate"].is_u64() && l["freed"].is_i64() && l["time"].is_string(),
         "{l:#}"
     );
+}
+
+#[test]
+fn reclaim_log_rotates_past_5_mb() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "gone");
+    fs::remove_dir_all(&wt).unwrap();
+    let state = fx.base().join("state");
+    fs::create_dir_all(&state).unwrap();
+    let big = "{}\n".repeat(3 << 20);
+    fs::write(state.join("reclaim.log"), &big).unwrap();
+    fx.run(&["--apply"]);
+    assert_eq!(
+        fs::read_to_string(state.join("reclaim.log.1")).unwrap(),
+        big
+    );
+    let log = fs::read_to_string(state.join("reclaim.log")).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
 }
 
 #[test]
