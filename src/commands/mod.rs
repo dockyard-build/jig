@@ -5,6 +5,7 @@ pub mod clone;
 pub mod config;
 pub mod deploy;
 pub mod doctor;
+pub mod env;
 pub mod gh;
 pub mod install;
 pub mod open;

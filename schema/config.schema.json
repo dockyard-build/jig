@@ -45,6 +45,18 @@
         }
       }
     },
+    "secrets": {
+      "type": "object",
+      "properties": {
+        "provider": { "type": "string", "description": "Secrets provider for `jig env pull` (dotenv-file or your own)." },
+        "dotenv-file": {
+          "type": "object",
+          "properties": {
+            "path": { "type": "string", "description": "The dotenv file the dotenv-file provider copies keys from. Global file only." }
+          }
+        }
+      }
+    },
     "agent": {
       "type": "object",
       "properties": {

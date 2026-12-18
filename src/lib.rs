@@ -5,6 +5,7 @@ pub mod clutter;
 pub mod commands;
 pub mod config;
 pub mod detect;
+pub mod dotenv;
 pub mod git;
 pub mod output;
 pub mod paths;

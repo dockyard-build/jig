@@ -18,7 +18,7 @@ There are two forms with the same semantics:
 | `deploy`    | `deploy`, `status`, `wait`, `logs`, `rollback`  | `wait` and `deploy` may stream progress events. |
 | `agent`     | `launch`, `status`                              | `launch` returns a launch spec that jig runs itself; providers never manage processes. `status` is optional. See [Agent providers](#agent-providers). |
 | `template`  | `fetch`                                         | `jig start`: params `{source, dest, name}`; populate `dest` and return `{dir, install?}` (`install: false` skips the dependency install). Built-in providers: `git` (`gh:`, git URLs, local paths) and `builtin` (stacks). |
-| `secrets`   | `pull`, `list`                                  | Provisional until `jig env` ships. |
+| `secrets`   | `pull`, `list`                                  | `jig env pull`: params `{keys, env?}`; return `{values: {KEY: "value"}}`. See [Secrets providers](#secrets-providers). |
 | `toolchain` | `check`, `install`                              | Provisional until `jig doctor --fix` ships. |
 
 A provider implements the ops it can. Asked for any other op it fails with code
@@ -286,6 +286,22 @@ the answer is unusable) jig decides:
 - `env` names returned by a provider must be `[A-Za-z_][A-Za-z0-9_]*`.
 - `jig agent review <name>` shows the diff stat against where the agent started and its
   uncommitted files. Running the project's checks there comes with `jig check`.
+
+## Secrets providers
+
+`jig env pull` calls `pull` with `params: {"keys": [...], "env": "<name>"?}`, where `keys` are the
+names in `.env.example`, and expects `{"values": {"KEY": "value"}}`. Keys that aren't asked for,
+and values that aren't strings, are ignored; keys left out are reported as "not provided".
+`list` (optional) returns `{"keys": [...]}`. The provider is called normally under `--dry-run`
+(a pull only reads); jig itself writes nothing then.
+
+jig never prints values, so values travel only in the response line on stdout. Log to stderr,
+and never put a value in an error message: for secrets providers jig also drops an unparseable
+last line from its protocol error instead of quoting it.
+
+Built-in `dotenv-file` copies keys from the dotenv file named by the global-only config
+`secrets.dotenv-file.path`. Pick a provider with `secrets.provider` (project or global) or
+`--provider`.
 
 ## Versioning
 

@@ -194,6 +194,10 @@ impl Provider for Exec {
             None => {
                 let why = match last {
                     None => "no output".to_string(),
+                    // A secrets provider's stdout may hold values: never echo it.
+                    Some(_) if self.kind == Kind::Secrets => {
+                        "last line is not a response".to_string()
+                    }
                     Some(l) => format!("last line is not a response: `{}`", truncate(&l)),
                 };
                 Err(JigError::new(

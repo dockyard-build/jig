@@ -8,8 +8,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    agent, branch, clean, clone, config, deploy, doctor, gh, install, open, perf, plugin, ports,
-    provider, save, shell, start, status, sync, sys, tasks, trust, wt,
+    agent, branch, clean, clone, config, deploy, doctor, env, gh, install, open, perf, plugin,
+    ports, provider, save, shell, start, status, sync, sys, tasks, trust, wt,
 };
 
 #[derive(Parser)]
@@ -145,6 +145,9 @@ pub enum Commands {
     /// Run the project's tests
     Test(tasks::Opts),
 
+    /// Compare .env with .env.example, and pull secrets into it from a provider
+    Env(env::Opts),
+
     /// Show the branch, how far it is from upstream, and changes grouped by area
     Status,
 
@@ -224,6 +227,7 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Commands::Provider { action } => provider::run(&ctx, action),
         Commands::Doctor(o) => doctor::run(&ctx, o),
         Commands::Ci { target } => gh::ci(&ctx, target),
+        Commands::Env(o) => env::run(&ctx, o),
         Commands::Run(o) => tasks::run_dev(&ctx, o),
         Commands::Check(o) => tasks::run_check(&ctx, o),
         Commands::Build(o) => tasks::run_build_test(&ctx, tasks::Task::Build, o),
@@ -237,6 +241,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::External(_)
         | Commands::Provider { .. }
         | Commands::Doctor(_)
+        | Commands::Env(_)
         | Commands::Run(_)
         | Commands::Check(_)
         | Commands::Build(_)

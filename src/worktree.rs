@@ -105,7 +105,7 @@ pub fn path_for(cfg: &Config, project: &Project, name: &str) -> PathBuf {
     }
 }
 
-fn expand_tilde(p: &str) -> PathBuf {
+pub fn expand_tilde(p: &str) -> PathBuf {
     match (p.strip_prefix('~'), dirs::home_dir()) {
         (Some(""), Some(h)) => h,
         (Some(rest), Some(h)) if rest.starts_with('/') => h.join(&rest[1..]),

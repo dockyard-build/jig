@@ -81,6 +81,7 @@ fn is_local_only(key: &str) -> bool {
             | "sys.scan_roots"
             | "sys.stale_days"
             | "templates.sources"
+            | "secrets.dotenv-file.path"
     ) || key.starts_with("templates.sources.")
         || key.rsplit('.').next() == Some("cmd")
 }

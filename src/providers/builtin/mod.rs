@@ -3,6 +3,7 @@
 
 mod agent;
 mod deploy;
+mod dotenv_file;
 mod templates;
 mod toolchain;
 
@@ -15,5 +16,6 @@ pub fn all() -> Vec<Box<dyn Provider>> {
     v.extend(agent::all());
     v.extend(templates::all());
     v.extend(toolchain::all());
+    v.push(Box::new(dotenv_file::DotenvFile));
     v
 }
