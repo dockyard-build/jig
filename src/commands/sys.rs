@@ -17,9 +17,9 @@ use serde_json::{Value, json};
 use sysinfo::{Disks, MINIMUM_CPU_UPDATE_INTERVAL, ProcessesToUpdate, System};
 
 use crate::agents::{self, runtime};
-use crate::clutter::{self, Kind, Scan};
 use crate::config::Config;
 use crate::output::{Ctx, JigError, cancelled, confirm, emit};
+use crate::reclaim::{self, Class, Item, ItemKind, Only, Pick, Report, ScanOpts, Selection};
 use crate::util::{human_bytes, printable, stdout_within};
 use crate::{paths, ports, worktree};
 
@@ -34,7 +34,8 @@ pub struct Opts {
 
 #[derive(Subcommand)]
 pub enum Action {
-    /// Remove stale node_modules/target/.next, orphan worktree entries and dead agent entries
+    /// Remove stale build output (node_modules, target, .next, dist, .turbo, .vercel/output),
+    /// orphan worktree entries and dead agent entries
     Clean {
         /// Only list what would be removed
         #[arg(long)]
@@ -56,11 +57,12 @@ pub enum KindArg {
 }
 
 impl KindArg {
-    fn clutter(self) -> Option<Kind> {
+    /// The build folder name this kind selects.
+    fn build(self) -> Option<&'static str> {
         match self {
-            KindArg::NodeModules => Some(Kind::NodeModules),
-            KindArg::Target => Some(Kind::Target),
-            KindArg::Next => Some(Kind::Next),
+            KindArg::NodeModules => Some("node_modules"),
+            KindArg::Target => Some("target"),
+            KindArg::Next => Some(".next"),
             _ => None,
         }
     }
@@ -336,8 +338,41 @@ fn dead_agents() -> Result<Vec<DeadAgent>> {
 
 // ---- sys ----
 
-fn scan_for(s: &Settings) -> Scan {
-    clutter::scan(&s.roots, s.depth, s.stale_days)
+/// Build output under the scan roots, from the reclaim engine.
+fn scan_for(s: &Settings) -> Result<Report> {
+    let opts = ScanOpts {
+        depth: s.depth,
+        only: Some(Only::Builds),
+    };
+    reclaim::scan(&s.roots, s.stale_days, &opts)
+}
+
+/// What `sys` calls clutter: build folders the engine says are safe to remove.
+fn clutter(r: &Report) -> Vec<&Item> {
+    r.items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Build && i.class == Class::Safe)
+        .collect()
+}
+
+/// `node_modules`, `target`, `.next`, `.vercel/output`, ...
+fn build_name(p: &Path) -> String {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    if name == "output" {
+        ".vercel/output".into()
+    } else {
+        name.into_owned()
+    }
+}
+
+fn clutter_json(r: &Report) -> Vec<Value> {
+    clutter(r)
+        .into_iter()
+        .map(|i| {
+            json!({"path": i.path, "kind": build_name(&i.path), "size": i.size,
+                "reclaimable": i.reclaimable, "age_days": i.age_days})
+        })
+        .collect()
 }
 
 fn bar(percent: f64, width: usize) -> String {
@@ -405,23 +440,19 @@ fn proc_lines(v: &[Proc]) -> Vec<String> {
         .collect()
 }
 
-fn clutter_summary(s: &Scan) -> String {
-    let total: u64 = s.items.iter().map(|i| i.size).sum();
-    format!(
-        "{} stale dir(s), {}{}",
-        s.items.len(),
-        human_bytes(total as f64),
-        if s.partial {
-            " (sizes partial: scan hit its 5s budget)"
-        } else {
-            ""
-        }
-    )
+fn clutter_summary(r: &Report) -> String {
+    let c = clutter(r);
+    let total: u64 = c.iter().map(|i| i.reclaimable).sum();
+    let mut s = format!("{} stale dir(s), {}", c.len(), human_bytes(total as f64));
+    for n in &r.notes {
+        let _ = write!(s, " (note: {n})");
+    }
+    s
 }
 
 fn render(
     m: &Machine,
-    s: &Scan,
+    s: &Report,
     docker: &Option<Vec<Value>>,
     o: &[Orphan],
     d: &[DeadAgent],
@@ -439,17 +470,16 @@ fn render(
         }
     }
     let _ = writeln!(out, "\nDev clutter: {}", clutter_summary(s));
-    for i in &s.items {
+    let items = clutter(s);
+    for i in &items {
         let _ = writeln!(
             out,
-            "  {:>10}  {:>4}d  {:<12} {}",
-            human_bytes(i.size as f64),
+            "  {:>10}  {:>4}d  {:<14} {}{}",
+            human_bytes(i.reclaimable as f64),
             i.age_days,
-            serde_json::to_value(i.kind)
-                .ok()
-                .and_then(|k| k.as_str().map(String::from))
-                .unwrap_or_default(),
-            i.path.display()
+            build_name(&i.path),
+            printable(&i.path.display().to_string()),
+            if i.shared { "  (shared)" } else { "" }
         );
     }
     if let Some(rows) = docker {
@@ -484,7 +514,7 @@ fn render(
             let _ = writeln!(out, "  {}/{}", printable(&a.project), printable(&a.name));
         }
     }
-    if !s.items.is_empty() || !o.is_empty() || !d.is_empty() {
+    if !items.is_empty() || !o.is_empty() || !d.is_empty() {
         let _ = writeln!(out, "\nFree it: `{} sys clean`", crate::brand::BIN);
     }
     out
@@ -497,14 +527,14 @@ pub fn run(ctx: &Ctx, opts: Opts) -> Result<()> {
         Some(Action::Clean { dry_run, kind }) => clean(ctx, &s, dry_run, kind),
         None if opts.watch => watch(ctx, &s),
         None => {
-            let scan = scan_for(&s);
+            let scan = scan_for(&s)?;
             let machine = Live::new().machine();
             let docker = docker();
             let (orphans, dead) = (orphan_worktrees()?, dead_agents()?);
             let doc = json!({
                 "disks": machine.disks, "memory": machine.memory, "cpu": machine.cpu,
                 "top_cpu": machine.top_cpu, "top_memory": machine.top_memory,
-                "clutter": { "items": scan.items, "partial": scan.partial, "roots": scan.roots },
+                "clutter": { "items": clutter_json(&scan), "roots": scan.roots },
                 "docker": docker, "orphan_worktrees": orphans, "dead_agents": dead,
             });
             emit(ctx, &doc, || {
@@ -526,7 +556,7 @@ fn watch(ctx: &Ctx, s: &Settings) -> Result<()> {
             .into());
     }
     eprintln!("scanning for dev clutter...");
-    let scan = scan_for(s);
+    let scan = scan_for(s)?;
     let summary = clutter_summary(&scan);
     let mut live = Live::new();
     // try_init enables raw mode + alternate screen and installs a panic hook that restores the
@@ -620,9 +650,32 @@ fn file_bytes(p: &Path) -> u64 {
 
 fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Result<()> {
     let want = |k: KindArg| kind.is_none_or(|w| w == k);
-    let mut scan = scan_for(s);
-    scan.items
-        .retain(|i| kind.is_none_or(|w| w.clutter() == Some(i.kind)));
+    let builds = kind.is_none_or(|k| k.build().is_some());
+    let scan = if builds {
+        scan_for(s)?
+    } else {
+        Report {
+            roots: vec![],
+            idle_days: s.stale_days,
+            repos: 0,
+            seconds: 0,
+            in_use_checked: true,
+            items: vec![],
+            findings: vec![],
+            notes: vec![],
+        }
+    };
+    // Indices into the report of the safe build folders this run is about.
+    let picked: Vec<usize> = (0..scan.items.len())
+        .filter(|&n| {
+            let i = &scan.items[n];
+            i.kind == ItemKind::Build
+                && i.class == Class::Safe
+                && kind
+                    .and_then(KindArg::build)
+                    .is_none_or(|b| build_name(&i.path) == b)
+        })
+        .collect();
     let orphans = if want(KindArg::Worktrees) {
         orphan_worktrees()?
     } else {
@@ -639,9 +692,12 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
             .map(|p| file_bytes(p))
             .sum::<u64>()
     };
-    let total: u64 =
-        scan.items.iter().map(|i| i.size).sum::<u64>() + dead.iter().map(agent_bytes).sum::<u64>();
-    let nothing = scan.items.is_empty() && orphans.is_empty() && dead.is_empty();
+    let total: u64 = picked
+        .iter()
+        .map(|&n| scan.items[n].reclaimable)
+        .sum::<u64>()
+        + dead.iter().map(agent_bytes).sum::<u64>();
+    let nothing = picked.is_empty() && orphans.is_empty() && dead.is_empty();
 
     if nothing {
         return emit(ctx, &json!({ "removed": [], "freed_bytes": 0 }), || {
@@ -650,12 +706,13 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
     }
     let listing = || {
         let mut out = String::new();
-        for i in &scan.items {
+        for &n in &picked {
+            let i = &scan.items[n];
             let _ = writeln!(
                 out,
                 "{:>10}  {}",
-                human_bytes(i.size as f64),
-                i.path.display()
+                human_bytes(i.reclaimable as f64),
+                printable(&i.path.display().to_string())
             );
         }
         for w in &orphans {
@@ -680,14 +737,16 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
         out
     };
     if dry_run {
-        let items: Vec<Value> = scan
-            .items
+        let items: Vec<Value> = picked
             .iter()
-            .map(|i| json!({"kind": i.kind, "path": i.path, "bytes": i.size}))
+            .map(|&n| {
+                let i = &scan.items[n];
+                json!({"kind": build_name(&i.path), "path": i.path, "bytes": i.reclaimable})
+            })
             .collect();
         let doc = json!({
             "dry_run": true, "would_remove": items, "orphan_worktrees": orphans,
-            "dead_agents": dead, "bytes": total, "partial": scan.partial,
+            "dead_agents": dead, "bytes": total,
         });
         return emit(ctx, &doc, || {
             format!("{}would free {}\n", listing(), human_bytes(total as f64))
@@ -701,13 +760,21 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
     }
 
     let (mut removed, mut skipped, mut freed) = (vec![], vec![], 0u64);
-    for i in &scan.items {
-        match clutter::remove(i, &scan, s.stale_days) {
-            Ok(()) => {
-                freed += i.size;
-                removed.push(json!({"kind": i.kind, "path": i.path, "bytes": i.size}));
+    if !picked.is_empty() {
+        let sel = Selection {
+            pick: Pick::Indices(picked),
+            forced: vec![],
+            unchecked_ok: false,
+        };
+        for o in reclaim::apply(&scan, &sel, false)? {
+            if o.result == "removed" {
+                freed += o.estimate;
+                removed.push(
+                    json!({"kind": build_name(&o.path), "path": o.path, "bytes": o.estimate}),
+                );
+            } else {
+                skipped.push(json!({"path": o.path, "reason": o.result}));
             }
-            Err(why) => skipped.push(json!({"path": i.path, "reason": why})),
         }
     }
     let mut prune: BTreeSet<String> = BTreeSet::new();

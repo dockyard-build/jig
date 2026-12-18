@@ -135,7 +135,7 @@ pub enum Commands {
     /// Show disk, memory, CPU, top processes and stale dev clutter; `sys clean` frees it
     Sys(sys::Opts),
 
-    /// Report agent worktrees and build output that could be removed (read-only)
+    /// Report agent worktrees and build output that could be removed; --apply removes the safe ones
     Reclaim(reclaim::Opts),
 
     /// Run the project's dev command with this worktree's ports (`run`, else `dev`/`start`, cargo, go, make)

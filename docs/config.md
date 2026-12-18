@@ -21,7 +21,7 @@ Layers, highest first: environment, project `jig.toml`, global config.
 | `worktrees.dir` | string | `<repo>.worktrees` next to the repo | global only | Where worktrees go: `<dir>/<repo>/<name>`. `~` is expanded. |
 | `ports.base` | integer | `4000` | global only | First port of the first worktree port block. |
 | `ports.block_size` | integer | `10` | global only | Ports per worktree block. |
-| `sys.scan_roots` | list of strings | `["~"]` | global only | Directories `jig sys` scans for stale `node_modules`, `target` and `.next`. It decides where `jig sys clean` may delete. |
+| `sys.scan_roots` | list of strings | `["~"]` | global only | Directories `jig sys` and `jig reclaim` scan for repos, worktrees and build output. They decide where `jig sys clean` and `jig reclaim --apply` may delete. |
 | `sys.scan_depth` | integer | `6` | any | How deep to scan below each root. |
 | `sys.stale_days` | integer | `14` | global only | Only dirs untouched for this many days are listed or removed. Also the idle window for `jig reclaim`: worktrees and build output active more recently are kept. |
 | `git.merge_method` | `squash`, `merge` or `rebase` | `squash` | any | How `jig agent merge` merges a pull request. |

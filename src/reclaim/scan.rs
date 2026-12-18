@@ -165,7 +165,7 @@ fn walk_repos(dir: &Path, depth: usize, level: usize, out: &mut Vec<PathBuf>) {
 }
 
 /// Every process's cwd, or None when they can't be listed.
-fn process_cwds() -> Option<Vec<PathBuf>> {
+pub(super) fn process_cwds() -> Option<Vec<PathBuf>> {
     let cwds: Vec<PathBuf> = if cfg!(target_os = "linux") {
         fs::read_dir("/proc")
             .ok()?
@@ -194,7 +194,7 @@ fn process_cwds() -> Option<Vec<PathBuf>> {
     cwds.contains(&own).then_some(cwds)
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct WtEntry {
     path: PathBuf,
     head: Option<String>,
@@ -483,6 +483,50 @@ fn scan_worktree(e: &WtEntry, rs: &RepoScan, linked: &[PathBuf], idle_days: u64)
     }
 }
 
+/// Fresh classification of linked worktrees right before acting on them, as a new scan would
+/// give it. Each repo is listed (and asked about PRs) once per run.
+pub(super) struct Recheck {
+    idle_days: u64,
+    repos: HashMap<PathBuf, RepoScan>,
+}
+
+impl Recheck {
+    pub(super) fn new(idle_days: u64) -> Recheck {
+        Recheck {
+            idle_days,
+            repos: HashMap::new(),
+        }
+    }
+
+    /// The class of the worktree at `path` (canonical) of `repo`, with `in_use` false (the
+    /// caller checks processes); None when git no longer lists it.
+    pub(super) fn worktree(&mut self, repo: &Path, path: &Path) -> Option<(Class, String)> {
+        let rs = self
+            .repos
+            .entry(repo.to_path_buf())
+            .or_insert_with(|| scan_repo(repo, true));
+        let linked: Vec<PathBuf> = rs
+            .entries
+            .iter()
+            .skip(1)
+            .filter_map(|e| e.path.canonicalize().ok())
+            .collect();
+        let e = rs
+            .entries
+            .iter()
+            .skip(1)
+            .find(|e| e.path.canonicalize().ok().as_deref() == Some(path))?
+            .clone();
+        let s = scan_worktree(&e, rs, &linked, self.idle_days);
+        let (class, reason) = classify_worktree(&s.facts);
+        Some(if e.locked && class == Class::Safe {
+            (Class::Review, "locked with `git worktree lock`".into())
+        } else {
+            (class, reason)
+        })
+    }
+}
+
 /// Build folders under the checkout `owner`, not descending into them, `.git`, other
 /// filesystems, symlinks, or nested checkouts (they are owners of their own).
 fn find_builds(owner: &Path) -> Vec<PathBuf> {
@@ -520,7 +564,7 @@ fn find_builds(owner: &Path) -> Vec<PathBuf> {
 
 /// Is `path` (under `owner`) build output git would never miss: untracked, and for
 /// `dist`/`target` also ignored?
-fn is_output(owner: &Path, path: &Path) -> bool {
+pub(super) fn is_output(owner: &Path, path: &Path) -> bool {
     if crate::commands::clean::is_tracked(owner, path).unwrap_or(true) {
         return false;
     }
@@ -544,7 +588,7 @@ fn du(path: &Path) -> u64 {
 }
 
 /// The deepest of `owners` (sorted longest first) holding `p`.
-fn owner_of<'a>(p: &Path, owners: &'a [PathBuf]) -> Option<&'a PathBuf> {
+pub(super) fn owner_of<'a>(p: &Path, owners: &'a [PathBuf]) -> Option<&'a PathBuf> {
     owners.iter().find(|o| p.starts_with(o))
 }
 

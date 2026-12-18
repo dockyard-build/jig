@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -22,6 +23,15 @@ impl Fx {
         let tmp = tempfile::tempdir().unwrap();
         let scan = tmp.path().canonicalize().unwrap().join("code");
         fs::create_dir_all(&scan).unwrap();
+        // A working lsof lists the caller's own cwd (the reclaim engine's in-use check).
+        let bin = tmp.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(
+            bin.join("lsof"),
+            "#!/bin/sh\nprintf 'p1\\nfcwd\\nn%s\\n' \"$PWD\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(bin.join("lsof"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(
             tmp.path().join("config.toml"),
             format!("[sys]\nscan_roots = [{:?}]\n", scan.to_str().unwrap()),
@@ -43,19 +53,36 @@ impl Fx {
         d
     }
 
+    /// `rel` as a git repo (no commits) ignoring `target`: build output is only ever looked for
+    /// inside a repo.
+    fn repo(&self, rel: &str) {
+        let d = self.scan.join(rel);
+        fs::create_dir_all(&d).unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&d)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        fs::write(d.join(".gitignore"), "target\n").unwrap();
+    }
+
     fn state(&self) -> PathBuf {
         self.tmp.path().join("state")
     }
 
     fn jig(&self) -> Command {
         let mut c = Command::cargo_bin("jig").unwrap();
-        c.current_dir(self.tmp.path())
+        c.current_dir(self.tmp.path().canonicalize().unwrap())
             .env("JIG_STATE_DIR", self.state())
             .env("JIG_CONFIG", self.tmp.path().join("config.toml"))
             .env("JIG_DATA_DIR", self.tmp.path().join("data"))
             .env(
                 "PATH",
-                format!("{}:/usr/bin:/bin", self.tmp.path().join("nobin").display()),
+                format!("{}:/usr/bin:/bin", self.tmp.path().join("bin").display()),
             )
             .env_remove("JIG_CD_FILE");
         c
@@ -73,14 +100,17 @@ impl Fx {
 
     /// Stale clutter the scan should find, plus things it must ignore.
     fn clutter(&self) -> (PathBuf, PathBuf) {
+        for r in ["a", "r", "b", "d"] {
+            self.repo(r);
+        }
         let stale = self.dir("a/node_modules", true);
         fs::write(self.scan.join("a/package.json"), "").unwrap();
         let rust = self.dir("r/target", true);
         fs::write(self.scan.join("r/Cargo.toml"), "").unwrap();
         self.dir("b/node_modules", false); // fresh
         fs::write(self.scan.join("b/package.json"), "").unwrap();
-        self.dir("g/node_modules", true); // no package.json: a global install
-        self.dir("c/target", true); // no Cargo.toml
+        self.dir("g/node_modules", true); // not in a repo: a global install
+        self.dir("c/target", true); // not in a repo
         let real = self.dir("elsewhere", true);
         fs::create_dir_all(self.scan.join("d")).unwrap();
         std::os::unix::fs::symlink(&real, self.scan.join("d/node_modules")).unwrap();
@@ -136,8 +166,10 @@ fn clean_removes_only_scanned_stale_dirs() {
     assert_eq!(v["removed"].as_array().unwrap().len(), 1);
     assert!(!stale.exists() && rust.exists());
 
+    let bytes = fx.json(&["sys", "clean", "--dry-run"])["bytes"].clone();
+    assert!(bytes.as_u64().unwrap() > 0);
     let v = fx.json(&["sys", "clean", "--yes"]);
-    assert_eq!(v["freed_bytes"], 5);
+    assert_eq!(v["freed_bytes"], bytes);
     assert!(!rust.exists());
     for keep in [
         "b/node_modules",
@@ -226,6 +258,8 @@ fn clean_never_touches_symlink_targets() {
     fs::create_dir_all(outside.join("deep")).unwrap();
     fs::write(outside.join("precious"), "keep").unwrap();
     fs::write(outside.join("deep/precious"), "keep").unwrap();
+    fx.repo("a");
+    fx.repo("r");
     let nm = fx.dir("a/node_modules", true);
     fs::write(fx.scan.join("a/package.json"), "").unwrap();
     let tg = fx.dir("r/target", true);
@@ -247,5 +281,19 @@ fn clean_never_touches_symlink_targets() {
     assert_eq!(
         fs::read_to_string(outside.join("deep/precious")).unwrap(),
         "keep"
+    );
+}
+
+#[test]
+fn sys_clean_uses_reclaim_engine() {
+    let fx = Fx::new();
+    let (stale, _) = fx.clutter();
+    // The engine never deletes git-tracked output, and logs what it removed.
+    let v = fx.json(&["sys", "clean", "--yes", "--kind", "node_modules"]);
+    assert_eq!(v["removed"][0]["path"], stale.to_str().unwrap(), "{v}");
+    let log = fs::read_to_string(fx.state().join("reclaim.log")).unwrap();
+    assert!(
+        log.contains("a/node_modules") && log.contains("\"removed\""),
+        "{log}"
     );
 }

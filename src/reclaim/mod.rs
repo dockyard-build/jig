@@ -1,6 +1,7 @@
 //! Reclaim: find agent worktrees and rebuildable build output under the scan roots, size them
 //! honestly and classify each as keep / review / safe. Scanning never changes anything on disk.
 
+mod apply;
 mod classify;
 mod scan;
 mod share;
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+pub use apply::{Outcome, Pick, Selection, apply, free_bytes, log_path, parse_pick};
 pub use classify::{Class, PrState, WtFacts, classify_build, classify_worktree};
 pub use scan::{activity, scan};
 

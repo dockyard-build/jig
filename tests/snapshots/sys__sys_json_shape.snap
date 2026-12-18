@@ -9,16 +9,17 @@ expression: "shape(&v, root.to_str().unwrap())"
         "age_days": 0,
         "kind": "node_modules",
         "path": "<root>/code/a/node_modules",
+        "reclaimable": 0,
         "size": 0
       },
       {
         "age_days": 0,
         "kind": "target",
         "path": "<root>/code/r/target",
+        "reclaimable": 0,
         "size": 0
       }
     ],
-    "partial": false,
     "roots": [
       "<root>/code"
     ]

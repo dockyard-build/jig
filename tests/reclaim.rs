@@ -159,12 +159,33 @@ impl Fx {
             .env("JIG_DATA_DIR", base.join("data"))
             .env("GIT_CONFIG_GLOBAL", base.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("JIG_FAKE_FREE_BYTES", "1000000")
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", base.join("bin").display()),
             )
             .env_remove("JIG_CD_FILE");
         c
+    }
+
+    /// `jig --json reclaim <args>`, which must succeed.
+    fn run(&self, args: &[&str]) -> Value {
+        let out = self
+            .jig()
+            .args(["--json", "reclaim"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn worktrees(&self, repo: &Path) -> String {
+        self.git(repo, &["worktree", "list", "--porcelain"])
     }
 
     fn report(&self) -> Value {
@@ -523,4 +544,196 @@ fn old_commit_with_a_fresh_checkout_is_keep() {
     let w = fx.report();
     let w = item(&w, &wt);
     assert_eq!(w["class"], "keep", "{w:#}");
+}
+
+fn action<'a>(v: &'a Value, path: &Path) -> &'a Value {
+    v["actions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no actions: {v:#}"))
+        .iter()
+        .find(|a| a["path"] == path.to_str().unwrap())
+        .unwrap_or_else(|| panic!("no action for {}: {v:#}", path.display()))
+}
+
+#[test]
+fn apply_removes_safe_worktree_with_git_and_prunes() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "merged");
+    fx.idle(&repo);
+    let v = fx.run(&["--apply"]);
+    assert_eq!(action(&v, &wt)["result"], "removed", "{v:#}");
+    assert!(!wt.exists());
+    assert!(!fx.worktrees(&repo).contains("wt-merged"));
+    assert!(!repo.join(".git/worktrees/merged").exists(), "not pruned");
+    // The branch is kept.
+    assert_eq!(
+        fx.git(&repo, &["branch", "--list", "wt-merged"]),
+        "wt-merged"
+    );
+    assert!(v["freed_bytes"].is_i64(), "{v:#}");
+}
+
+#[test]
+fn apply_never_touches_review_without_force() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let dirty = fx.wt(&repo, "dirty");
+    fs::write(dirty.join("notes.txt"), "unsaved").unwrap();
+    let ahead = fx.wt(&repo, "ahead");
+    fs::write(ahead.join("f.txt"), "f").unwrap();
+    fx.git(&ahead, &["add", "-A"]);
+    fx.git(&ahead, &["commit", "-q", "-m", "local only"]);
+    fx.idle(&repo);
+    let v = fx.run(&["--apply"]);
+    assert!(dirty.join("notes.txt").exists() && ahead.join("f.txt").exists());
+    assert!(fx.worktrees(&repo).contains("wt-dirty"), "{v:#}");
+}
+
+#[test]
+fn force_allows_one_named_review_item_only() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let a = fx.wt(&repo, "a");
+    let b = fx.wt(&repo, "b");
+    for w in [&a, &b] {
+        fs::write(w.join("notes.txt"), "unsaved").unwrap();
+    }
+    fx.idle(&repo);
+    let v = fx.run(&["--apply", "--force", a.to_str().unwrap()]);
+    assert_eq!(action(&v, &a)["result"], "removed", "{v:#}");
+    assert!(!a.exists());
+    assert!(b.join("notes.txt").exists());
+    // A --force path that is not in the report is a usage error, not a silent no-op.
+    let out = fx
+        .jig()
+        .args(["--json", "reclaim", "--apply", "--force"])
+        .arg(fx.root.join("nope"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(b.exists());
+}
+
+#[test]
+fn forced_worktree_is_refused_when_in_use_is_unknown() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "merged");
+    fx.idle(&repo);
+    fx.fake("lsof", "exit 1");
+    let v = fx.run(&["--apply", "--force", wt.to_str().unwrap()]);
+    let a = action(&v, &wt);
+    assert!(
+        a["result"].as_str().unwrap().starts_with("skipped"),
+        "{a:#}"
+    );
+    assert!(wt.exists());
+}
+
+#[test]
+fn apply_deletes_build_folder_not_source() {
+    let fx = Fx::new();
+    let outside = fx.base().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("precious"), "keep").unwrap();
+    let repo = fx.repo("app", true, &[("package.json", "{}"), ("src/a.txt", "a")]);
+    let nm = repo.join("node_modules");
+    fs::create_dir_all(nm.join("pkg")).unwrap();
+    fs::write(nm.join("pkg/index.js"), "x".repeat(10_000)).unwrap();
+    std::os::unix::fs::symlink(&outside, nm.join("pkg/link")).unwrap();
+    // A symlinked node_modules elsewhere is never followed.
+    fs::create_dir_all(repo.join("web")).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join("web/node_modules")).unwrap();
+    old_tree(&nm.join("pkg"));
+    old_tree(&nm);
+    fx.idle(&repo);
+    let v = fx.run(&["--apply", "--only", "builds"]);
+    assert_eq!(action(&v, &nm)["result"], "removed", "{v:#}");
+    assert!(!nm.exists());
+    assert!(repo.join("src/a.txt").exists() && repo.join("package.json").exists());
+    assert_eq!(
+        fs::read_to_string(outside.join("precious")).unwrap(),
+        "keep"
+    );
+    assert!(repo.join("web/node_modules").symlink_metadata().is_ok());
+}
+
+#[test]
+fn dry_run_is_default_and_changes_nothing() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "merged");
+    fx.idle(&repo);
+    let before = listing(&fx.root);
+    let v = fx.run(&[]);
+    assert!(v.get("actions").is_none(), "{v:#}");
+    fx.run(&["--force", wt.to_str().unwrap()]);
+    let v = fx.run(&["--apply", "--dry-run"]);
+    assert_eq!(action(&v, &wt)["result"], "would remove", "{v:#}");
+    assert_eq!(listing(&fx.root), before);
+    assert!(!fx.base().join("state/reclaim.log").exists());
+}
+
+#[test]
+fn stale_registration_is_pruned() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "gone");
+    fs::remove_dir_all(&wt).unwrap();
+    let v = fx.run(&["--apply"]);
+    assert_eq!(action(&v, &wt)["result"], "removed", "{v:#}");
+    assert!(!fx.worktrees(&repo).contains("wt-gone"));
+}
+
+#[test]
+fn log_records_each_action() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "merged");
+    fx.idle(&repo);
+    fx.run(&["--apply"]);
+    let log = fs::read_to_string(fx.base().join("state/reclaim.log")).unwrap();
+    let lines: Vec<Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let l = lines
+        .iter()
+        .find(|l| l["path"] == wt.to_str().unwrap())
+        .unwrap_or_else(|| panic!("{log}"));
+    assert_eq!(l["result"], "removed");
+    assert_eq!(l["kind"], "worktree");
+    assert_eq!(l["branch"], "wt-merged");
+    assert!(
+        l["estimate"].is_u64() && l["freed"].is_i64() && l["time"].is_string(),
+        "{l:#}"
+    );
+}
+
+#[test]
+fn reclaim_log_prints_it() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "merged");
+    fx.idle(&repo);
+    let v = fx.run(&["log"]);
+    assert_eq!(v, serde_json::json!([]));
+    fx.run(&["--apply"]);
+    let v = fx.run(&["log"]);
+    assert!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["path"] == wt.to_str().unwrap()),
+        "{v:#}"
+    );
+    let out = fx.jig().args(["reclaim", "log"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wt-merged"));
 }
