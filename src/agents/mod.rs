@@ -2,6 +2,7 @@
 //! and where their logs go. `launch` turns a provider into a command, `runtime` runs and stops
 //! it, `status` says how it is doing.
 
+pub mod hooks;
 pub mod launch;
 pub mod runtime;
 pub mod status;

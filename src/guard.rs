@@ -1134,7 +1134,7 @@ pub struct ServiceChange {
 /// The program the service runs: the `jig` on PATH when it is this same executable (so a
 /// Homebrew upgrade, which moves the versioned Cellar path, keeps working), else this
 /// executable's path as given, never resolved through symlinks.
-fn service_exe(current: &Path, path_var: Option<&std::ffi::OsStr>) -> PathBuf {
+pub(crate) fn service_exe(current: &Path, path_var: Option<&std::ffi::OsStr>) -> PathBuf {
     let me = current.canonicalize().ok();
     path_var
         .into_iter()

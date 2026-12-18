@@ -8,9 +8,9 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    agent, branch, clean, clone, config, deploy, doctor, env, gh, guard, home, install, mcp, open,
-    perf, plugin, ports, provider, reclaim, save, shell, start, status, sync, sys, tasks, trust,
-    upgrade, wt,
+    agent, branch, clean, clone, config, deploy, doctor, env, gh, guard, home, hook, install, mcp,
+    open, perf, plugin, ports, provider, reclaim, save, shell, start, status, sync, sys, tasks,
+    trust, upgrade, wt,
 };
 
 #[derive(Parser)]
@@ -183,6 +183,10 @@ pub enum Commands {
         action: wt::Action,
     },
 
+    /// Internal: what agent hooks call, with the agent's JSON on stdin
+    #[command(hide = true)]
+    Hook(hook::Opts),
+
     /// Run coding agents in parallel, each in its own worktree with its own ports
     Agent {
         #[command(subcommand)]
@@ -259,6 +263,7 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Commands::Provider { action } => provider::run(&ctx, action),
         Commands::Wt { action } => wt::run(&ctx, action),
+        Commands::Hook(o) => hook::run(&ctx, o),
         Commands::Doctor(o) => doctor::run(&ctx, o),
         Commands::Ci { target } => gh::ci(&ctx, target),
         Commands::Env(o) => env::run(&ctx, o),
@@ -280,7 +285,8 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         | Commands::Check(_)
         | Commands::Build(_)
         | Commands::Test(_)
-        | Commands::Ci { .. } => {
+        | Commands::Ci { .. }
+        | Commands::Hook(_) => {
             unreachable!("handled in run")
         }
         Commands::Plugin { action } => plugin::run(ctx, action),

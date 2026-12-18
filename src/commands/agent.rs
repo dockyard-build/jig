@@ -6,9 +6,9 @@ use anyhow::Result;
 use clap::Subcommand;
 use serde_json::{Value, json};
 
-use crate::agents::launch;
 use crate::agents::status::{self, Status};
 use crate::agents::{self, Record, runtime};
+use crate::agents::{hooks, launch};
 use crate::commands::{gh, tasks};
 use crate::config::Config;
 use crate::output::{self, Ctx, JigError, emit};
@@ -100,6 +100,111 @@ pub enum Action {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Make coding agents create and clean worktrees through jig (hooks and a skill)
+    Hooks {
+        #[command(subcommand)]
+        action: HooksAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum HooksAction {
+    /// Install the hooks and skill (re-running is safe)
+    Install {
+        #[arg(value_enum, default_value_t = Which::All)]
+        agent: Which,
+        /// Show the files it would write, write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove exactly what install added
+    Uninstall {
+        #[arg(value_enum, default_value_t = Which::All)]
+        agent: Which,
+        /// Show the files it would change, change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Which agents have jig's hooks installed, and where
+    Status,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Which {
+    Claude,
+    Codex,
+    All,
+}
+
+impl Which {
+    fn agents(self) -> Vec<hooks::Agent> {
+        match self {
+            Which::Claude => vec![hooks::Agent::Claude],
+            Which::Codex => vec![hooks::Agent::Codex],
+            Which::All => hooks::Agent::ALL.to_vec(),
+        }
+    }
+}
+
+fn run_hooks(ctx: &Ctx, action: HooksAction) -> Result<()> {
+    let (agents, dry_run, install) = match action {
+        HooksAction::Status => {
+            let all = hooks::Agent::ALL
+                .into_iter()
+                .map(hooks::status)
+                .collect::<Result<Vec<_>>>()?;
+            return emit(ctx, &json!({ "agents": all }), || {
+                all.iter()
+                    .map(|s| match s.method {
+                        Some(m) => format!(
+                            "{}: installed ({m}) at {}\n",
+                            s.agent,
+                            s.files
+                                .iter()
+                                .map(|f| f.display().to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        None => format!("{}: not installed\n", s.agent),
+                    })
+                    .collect()
+            });
+        }
+        HooksAction::Install { agent, dry_run } => (agent.agents(), dry_run, true),
+        HooksAction::Uninstall { agent, dry_run } => (agent.agents(), dry_run, false),
+    };
+    let changes = agents
+        .into_iter()
+        .map(|a| {
+            if install {
+                hooks::install(a, dry_run)
+            } else {
+                hooks::uninstall(a, dry_run)
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let key = if install { "installed" } else { "uninstalled" };
+    emit(ctx, &json!({ key: changes, "dry_run": dry_run }), || {
+        let verb = match (install, dry_run) {
+            (true, true) => "would write",
+            (true, false) => "wrote",
+            (false, true) => "would remove from",
+            (false, false) => "removed from",
+        };
+        let mut s = String::new();
+        for c in &changes {
+            if c.files.is_empty() {
+                s += &format!("{}: nothing to do\n", c.agent);
+            }
+            for f in &c.files {
+                s += &format!("{}: {verb} {}\n", c.agent, f.display());
+            }
+            if let Some(n) = &c.note {
+                s += &format!("{}: {n}\n", c.agent);
+            }
+        }
+        s
+    })
 }
 
 fn project() -> Result<Project> {
@@ -107,6 +212,9 @@ fn project() -> Result<Project> {
 }
 
 pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
+    if let Action::Hooks { action } = action {
+        return run_hooks(ctx, action);
+    }
     let project = project()?;
     match action {
         Action::New {
@@ -200,6 +308,7 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
             delete_branch,
             dry_run,
         } => rm(ctx, &project, &name, force, delete_branch, dry_run),
+        Action::Hooks { .. } => unreachable!("handled before the project lookup"),
     }
 }
 

@@ -52,7 +52,7 @@ fn main() -> ExitCode {
     // No notice from the stdio server, `upgrade` itself, or the refresh child.
     let notify = !matches!(
         cli.command,
-        Some(Commands::Mcp | Commands::Upgrade(_) | Commands::UpdateRefresh)
+        Some(Commands::Mcp | Commands::Upgrade(_) | Commands::UpdateRefresh | Commands::Hook(_))
     ) && jig::update::applies(&ctx);
     let code = match cli::run(cli) {
         Ok(code) => code,

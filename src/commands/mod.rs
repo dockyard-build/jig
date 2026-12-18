@@ -9,6 +9,7 @@ pub mod env;
 pub mod gh;
 pub mod guard;
 pub mod home;
+pub mod hook;
 pub mod install;
 pub mod mcp;
 pub mod open;
