@@ -541,10 +541,10 @@ fn review(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
         }
         s
     })?;
-    if !ctx.json {
-        if let Some(r) = check() {
-            print!("{}", r.table());
-        }
+    if !ctx.json
+        && let Some(r) = check()
+    {
+        print!("{}", r.table());
     }
     Ok(())
 }

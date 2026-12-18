@@ -117,12 +117,12 @@ fn substitute(s: &str, vars: &BTreeMap<String, Value>) -> Result<String> {
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
-        if let Some(end) = after.find("}}") {
-            if let Some(n) = after[..end].strip_suffix('?').and_then(ident) {
-                return Err(var_error(format!(
-                    "`{{{{{n}?}}}}` is optional only as a whole argument on its own, not part of `{s}`"
-                )));
-            }
+        if let Some(end) = after.find("}}")
+            && let Some(n) = after[..end].strip_suffix('?').and_then(ident)
+        {
+            return Err(var_error(format!(
+                "`{{{{{n}?}}}}` is optional only as a whole argument on its own, not part of `{s}`"
+            )));
         }
         let found = after
             .find("}}")

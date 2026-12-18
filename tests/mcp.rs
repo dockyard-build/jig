@@ -194,6 +194,46 @@ fn lists_read_tools_and_runs_status_in_cwd() {
     let r = s.call("wt_ls", json!({"cwd": fx.repo}));
     assert_eq!(r["isError"], false, "{r}");
     assert_eq!(doc(&r)["worktrees"][0]["main"], true);
+    // A relative cwd is taken from the server's directory (it starts in the temp dir).
+    let r = s.call("status", json!({"cwd": "proj"}));
+    assert_eq!(doc(&r)["branch"], "main", "{r}");
+}
+
+#[test]
+fn every_read_tool_answers_with_json_rpc_only() {
+    let fx = Fx::new(None, "");
+    let scan = fx.tmp.path().join("scan");
+    fs::create_dir(&scan).unwrap();
+    fs::write(
+        fx.tmp.path().join("config.toml"),
+        format!("[sys]\nscan_roots = [{:?}]\n", scan.to_str().unwrap()),
+    )
+    .unwrap();
+    let mut s = fx.server();
+    let r = s.call("agent_ls", json!({"cwd": fx.repo}));
+    assert_eq!(r["isError"], false, "{r}");
+    assert!(doc(&r)["agents"].is_array(), "{r}");
+    let r = s.call("ports", json!({"cwd": fx.repo, "all": true}));
+    assert_eq!(r["isError"], false, "{r}");
+    assert!(doc(&r)["listeners"].is_array(), "{r}");
+    let r = s.call("sys", json!({"cwd": fx.repo}));
+    assert_eq!(r["isError"], false, "{r}");
+    let root = PathBuf::from(doc(&r)["clutter"]["roots"][0].as_str().unwrap());
+    assert_eq!(root.canonicalize().unwrap(), scan.canonicalize().unwrap());
+    // A failing check is a non-zero exit: isError, with the document still there.
+    fs::write(fx.repo.join(".tool-versions"), "go 999.0.0\n").unwrap();
+    let r = s.call("doctor", json!({"cwd": fx.repo}));
+    let d = doc(&r);
+    assert_eq!(d["ok"], false, "{r}");
+    assert!(
+        d["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "go"),
+        "{r}"
+    );
+    assert_eq!(r["isError"], true, "{r}");
 }
 
 #[test]

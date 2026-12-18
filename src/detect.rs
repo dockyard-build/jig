@@ -115,20 +115,20 @@ pub fn detect(root: &Path) -> Result<Stack> {
             put("rust", &channel);
         }
     }
-    if let Some(s) = read(root, "go.mod") {
-        if let Some(v) = s.lines().find_map(|l| l.trim().strip_prefix("go ")) {
-            put("go", v);
-        }
+    if let Some(s) = read(root, "go.mod")
+        && let Some(v) = s.lines().find_map(|l| l.trim().strip_prefix("go "))
+    {
+        put("go", v);
     }
-    if let Some(s) = read(root, "pyproject.toml") {
-        if let Some(v) = toml::from_str::<toml::Table>(&s).ok().and_then(|t| {
+    if let Some(s) = read(root, "pyproject.toml")
+        && let Some(v) = toml::from_str::<toml::Table>(&s).ok().and_then(|t| {
             t.get("project")?
                 .get("requires-python")?
                 .as_str()
                 .map(String::from)
-        }) {
-            put("python", &v);
-        }
+        })
+    {
+        put("python", &v);
     }
     if let Some(s) = read(root, ".tool-versions") {
         for l in s.lines() {

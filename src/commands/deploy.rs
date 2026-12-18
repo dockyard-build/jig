@@ -202,18 +202,18 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
 
 /// A template or built-in reports the CLI's exit status; a failing CLI fails jig.
 fn check_exit(name: &str, op: &str, result: &Value) -> Result<()> {
-    if let Some(code) = result.get("exit_code") {
-        if code != &json!(0) {
-            let how = code
-                .as_i64()
-                .map_or("was killed by a signal".to_string(), |c| {
-                    format!("exited with {c}")
-                });
-            bail!(JigError::new(
-                "provider_failed",
-                format!("deploy provider `{name}` op `{op}` {how}")
-            ));
-        }
+    if let Some(code) = result.get("exit_code")
+        && code != &json!(0)
+    {
+        let how = code
+            .as_i64()
+            .map_or("was killed by a signal".to_string(), |c| {
+                format!("exited with {c}")
+            });
+        bail!(JigError::new(
+            "provider_failed",
+            format!("deploy provider `{name}` op `{op}` {how}")
+        ));
     }
     Ok(())
 }

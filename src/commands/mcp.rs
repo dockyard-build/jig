@@ -6,6 +6,7 @@
 //! output is captured (see [`output::capture`]) and children never inherit it.
 
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
@@ -72,6 +73,9 @@ const WRITE: &[(&str, &str)] = &[
 static RUNNING: Mutex<()> = Mutex::new(());
 
 pub fn run(_ctx: &Ctx) -> Result<()> {
+    // `wt new` would otherwise write its cd target into the launching shell's file.
+    // SAFETY: no other thread exists yet (the runtime is built below).
+    unsafe { std::env::remove_var(format!("{}CD_FILE", brand::ENV_PREFIX)) };
     let server = Server {
         allow_writes: allow_writes()?,
         home: std::env::current_dir()?,
@@ -161,8 +165,8 @@ impl Server {
         read.chain(write).collect()
     }
 
-    /// Run one tool to its JSON document, or the coded error.
-    fn call(&self, name: &str, args: &JsonObject) -> Result<Value> {
+    /// Run one tool to its JSON document and whether its command succeeded, or the coded error.
+    fn call(&self, name: &str, args: &JsonObject) -> Result<(Value, bool)> {
         let is_write = WRITE.iter().any(|(n, _)| *n == name);
         if is_write && !self.allow_writes {
             return Err(JigError::new(
@@ -178,7 +182,7 @@ impl Server {
         let argv = argv(name, args)?;
         let cwd = match args.get("cwd") {
             None | Some(Value::Null) => self.home.clone(),
-            Some(Value::String(s)) => PathBuf::from(s),
+            Some(Value::String(s)) => self.home.join(s),
             Some(_) => return Err(usage("`cwd` must be a string")),
         };
         if !cwd.is_dir() {
@@ -190,7 +194,7 @@ impl Server {
         let _guard = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         in_dir(&cwd, || {
             let (res, doc) = output::capture(|| cli::run(cli));
-            res.map(|_| doc.unwrap_or_else(|| json!({})))
+            res.map(|code| (doc.unwrap_or_else(|| json!({})), code == ExitCode::SUCCESS))
         })
     }
 }
@@ -199,13 +203,19 @@ fn usage(msg: impl Into<String>) -> anyhow::Error {
     JigError::new("usage", msg).into()
 }
 
-/// Run `f` with the process cwd set to `dir`, then restore it.
+/// Run `f` with the process cwd set to `dir`; the old cwd comes back even if `f` panics.
 fn in_dir<R>(dir: &Path, f: impl FnOnce() -> Result<R>) -> Result<R> {
-    let back = std::env::current_dir()?;
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Err(e) = std::env::set_current_dir(&self.0) {
+                eprintln!("warning: could not return to {}: {e}", self.0.display());
+            }
+        }
+    }
+    let _back = Restore(std::env::current_dir()?);
     std::env::set_current_dir(dir)?;
-    let r = f();
-    std::env::set_current_dir(back)?;
-    r
+    f()
 }
 
 /// The jig command line for a tool call. Values go in `--flag=value` form and positionals after
@@ -309,7 +319,8 @@ impl ServerHandler for Server {
             .await
             .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(match res {
-            Ok(doc) => CallToolResult::structured(doc),
+            Ok((doc, true)) => CallToolResult::structured(doc),
+            Ok((doc, false)) => CallToolResult::structured_error(doc),
             Err(e) => CallToolResult::structured_error(output::error_doc(&e)),
         }
         .into())

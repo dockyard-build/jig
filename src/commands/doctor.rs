@@ -102,11 +102,11 @@ fn tool_check(name: &str, bin: &str, wanted: Option<&str>, install: &str) -> Che
             c.fix = Some(install.to_string());
         }
         Some(found) => {
-            if let (Some(w), false) = (wanted, found.is_empty()) {
-                if version_ok(w, &found) == Some(false) {
-                    c.ok = false;
-                    c.fix = Some(format!("install {name} {w}"));
-                }
+            if let (Some(w), false) = (wanted, found.is_empty())
+                && version_ok(w, &found) == Some(false)
+            {
+                c.ok = false;
+                c.fix = Some(format!("install {name} {w}"));
             }
             c.found = Some(found);
         }
@@ -198,15 +198,15 @@ pub fn checks() -> Vec<Check> {
     let mut cfg_check = Check::new("config", true);
     match Config::load(&project) {
         Ok(cfg) => {
-            if let Some(p) = cfg.get_str("deploy.provider") {
-                if matches!(p.as_str(), "vercel" | "netlify" | "fly") {
-                    out.push(tool_check(
-                        &format!("deploy:{p}"),
-                        &p,
-                        None,
-                        &format!("install the {p} CLI"),
-                    ));
-                }
+            if let Some(p) = cfg.get_str("deploy.provider")
+                && matches!(p.as_str(), "vercel" | "netlify" | "fly")
+            {
+                out.push(tool_check(
+                    &format!("deploy:{p}"),
+                    &p,
+                    None,
+                    &format!("install the {p} CLI"),
+                ));
             }
         }
         Err(e) => {

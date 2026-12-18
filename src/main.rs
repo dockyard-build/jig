@@ -7,10 +7,10 @@ use jig::output::report_error;
 fn main() -> ExitCode {
     let mut cmd = Cli::command();
     // Discovering plugins runs them, so only pay for it when help is asked for.
-    if std::env::args().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
-        if let Some(section) = jig::plugins::help_section() {
-            cmd = cmd.after_help(section);
-        }
+    if std::env::args().any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+        && let Some(section) = jig::plugins::help_section()
+    {
+        cmd = cmd.after_help(section);
     }
     let cli = Cli::from_arg_matches(&cmd.get_matches()).unwrap_or_else(|e| e.exit());
     let ctx = cli.ctx();

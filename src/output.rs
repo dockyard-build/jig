@@ -38,7 +38,15 @@ thread_local! {
 /// Run `f` with this thread's `emit` calls captured instead of printed (for in-process callers
 /// such as `jig mcp`); returns `f`'s result and the last value emitted.
 pub fn capture<R>(f: impl FnOnce() -> R) -> (R, Option<serde_json::Value>) {
+    /// Clears the sink even if `f` panics, so later `emit`s on this thread print again.
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            SINK.with(|s| s.borrow_mut().take());
+        }
+    }
     SINK.with(|s| *s.borrow_mut() = Some(None));
+    let _clear = Clear;
     let r = f();
     (r, SINK.with(|s| s.borrow_mut().take().flatten()))
 }
@@ -129,4 +137,18 @@ pub fn report_error(ctx: &Ctx, err: &anyhow::Error) -> ExitCode {
     }
     // A bad invocation exits 2, like clap's own usage errors.
     ExitCode::from(if e.code == "usage" { 2 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_clears_its_sink_on_panic() {
+        let _ = std::panic::catch_unwind(|| capture(|| panic!("boom")));
+        assert!(SINK.with(|s| s.borrow().is_none()));
+        let ctx = Ctx::from_globals(true, false, 0);
+        let ((), v) = capture(|| emit(&ctx, &1, String::new).unwrap());
+        assert_eq!(v, Some(serde_json::json!(1)));
+    }
 }

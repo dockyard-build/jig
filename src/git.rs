@@ -76,10 +76,9 @@ pub fn base_branch(root: &Path) -> Result<String> {
     if let Ok(s) = git(
         &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
         root,
-    ) {
-        if let Some(b) = s.strip_prefix("origin/") {
-            return Ok(b.to_string());
-        }
+    ) && let Some(b) = s.strip_prefix("origin/")
+    {
+        return Ok(b.to_string());
     }
     ["main", "master", "prod"]
         .into_iter()
