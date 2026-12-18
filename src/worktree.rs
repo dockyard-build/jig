@@ -721,7 +721,11 @@ pub fn done(project: &Project, name: Option<&str>, remove: bool, dry_run: bool) 
     spare.extend(procs::recorded_agents()?);
     let mut stopped = vec![];
     for p in procs::inside(&all, &w.path) {
-        if procs::is_dev_tool(p) && !spare.contains(&p.pid) && procs::terminate(p, dry_run)? {
+        if procs::is_dev_tool(p)
+            && !procs::editor_or_agent(&all, p)
+            && !spare.contains(&p.pid)
+            && procs::terminate(p, dry_run)?
+        {
             stopped.push(p.clone());
         }
     }
@@ -733,7 +737,7 @@ pub fn done(project: &Project, name: Option<&str>, remove: bool, dry_run: bool) 
         }
     }
 
-    let (facts, locked) = reclaim::Recheck::new(0)
+    let facts = reclaim::Recheck::new(0)
         .facts(&root, &w.path)
         .ok_or_else(|| JigError::new("unknown_worktree", "git no longer lists it"))?;
     let facts = reclaim::WtFacts {
@@ -742,10 +746,11 @@ pub fn done(project: &Project, name: Option<&str>, remove: bool, dry_run: bool) 
         ..facts
     };
     let (class, reason) = reclaim::classify_worktree(&facts);
-    let clean = !facts.dirty && facts.unpushed == Some(0) && facts.ignored_local.is_empty();
-    let unsaved = if locked {
-        Some("locked with `git worktree lock`".to_string())
-    } else if class == reclaim::Class::Safe || (remove && clean) {
+    let clean = !facts.dirty
+        && facts.unpushed == Some(0)
+        && facts.ignored_local.is_empty()
+        && !facts.locked;
+    let unsaved = if class == reclaim::Class::Safe || (remove && clean) {
         None
     } else if clean {
         Some(format!("{reason}; pass --remove to remove it anyway"))

@@ -34,6 +34,8 @@ pub struct WtFacts {
     pub pr: Option<PrState>,
     /// Git-ignored paths that are neither build output nor identical copies of the main checkout's.
     pub ignored_local: Vec<String>,
+    /// Locked with `git worktree lock`: never removed automatically.
+    pub locked: bool,
 }
 
 pub fn classify_worktree(f: &WtFacts) -> (Class, String) {
@@ -67,6 +69,9 @@ pub fn classify_worktree(f: &WtFacts) -> (Class, String) {
     }
     if !why.is_empty() {
         return (Class::Review, why.join("; "));
+    }
+    if f.locked {
+        return (Class::Review, "locked with `git worktree lock`".into());
     }
     if f.merged {
         return (Class::Safe, "clean, branch merged".into());
@@ -112,28 +117,34 @@ mod tests {
                                     Some(PrState::Closed),
                                 ] {
                                     for ignored_local in [vec![], vec![".env.local".to_string()]] {
-                                        let f = WtFacts {
-                                            in_use,
-                                            active_within_idle,
-                                            dirty,
-                                            unpushed,
-                                            merged,
-                                            upstream_gone,
-                                            pr,
-                                            ignored_local,
-                                        };
-                                        let (class, reason) = classify_worktree(&f);
-                                        assert!(!reason.is_empty(), "{f:?}");
-                                        if f.dirty
-                                            || f.unpushed != Some(0)
-                                            || !f.ignored_local.is_empty()
-                                        {
-                                            assert_ne!(class, Class::Safe, "{f:?}");
+                                        for locked in b {
+                                            let f = WtFacts {
+                                                in_use,
+                                                active_within_idle,
+                                                dirty,
+                                                unpushed,
+                                                merged,
+                                                upstream_gone,
+                                                pr,
+                                                ignored_local: ignored_local.clone(),
+                                                locked,
+                                            };
+                                            let (class, reason) = classify_worktree(&f);
+                                            assert!(!reason.is_empty(), "{f:?}");
+                                            if f.dirty
+                                                || f.unpushed != Some(0)
+                                                || !f.ignored_local.is_empty()
+                                            {
+                                                assert_ne!(class, Class::Safe, "{f:?}");
+                                            }
+                                            if f.in_use {
+                                                assert_eq!(class, Class::Keep, "{f:?}");
+                                            }
+                                            if f.locked {
+                                                assert_ne!(class, Class::Safe, "{f:?}");
+                                            }
+                                            seen += 1;
                                         }
-                                        if f.in_use {
-                                            assert_eq!(class, Class::Keep, "{f:?}");
-                                        }
-                                        seen += 1;
                                     }
                                 }
                             }
@@ -142,7 +153,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen, 2 * 2 * 2 * 2 * 2 * 3 * 4 * 2);
+        assert_eq!(seen, 2 * 2 * 2 * 2 * 2 * 3 * 4 * 2 * 2);
     }
 
     #[test]

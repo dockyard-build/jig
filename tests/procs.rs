@@ -14,13 +14,13 @@ use serde_json::Value;
 
 const OLD: &str = "2020-01-01T00:00:00Z";
 
-/// A process this test started, killed by pid when dropped (even if the test fails).
-struct Spawned(u32);
+/// A process this test started, stopped when dropped (even if the test fails) — only while
+/// its pid still names that process (start time checked), never a bare pid.
+struct Spawned(procs::Proc);
 
 impl Drop for Spawned {
     fn drop(&mut self) {
-        // SAFETY: kill(2) on a pid this test spawned.
-        unsafe { libc::kill(self.0 as i32, libc::SIGKILL) };
+        let _ = procs::terminate(&self.0, false);
     }
 }
 
@@ -166,23 +166,32 @@ impl Fx {
 
     /// The fake `node` running in `dir`, orphaned (so it is reaped as soon as it exits).
     fn node_in(&self, dir: &Path) -> Spawned {
+        self.spawn_in(dir, &self.base().join("node"))
+    }
+
+    /// `program 300` running in `dir`, orphaned.
+    fn spawn_in(&self, dir: &Path, program: &Path) -> Spawned {
         let out = Std::new("/bin/sh")
             .args(["-c", r#""$0" 300 >/dev/null 2>&1 & echo $!"#])
-            .arg(self.base().join("node"))
+            .arg(program)
             .current_dir(dir)
             .output()
             .unwrap();
         let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-        let s = Spawned(pid);
         let until = Instant::now() + Duration::from_secs(5);
-        while !procs::snapshot()
-            .iter()
-            .any(|p| p.pid == pid && p.cwd.as_deref() == Some(dir))
-        {
-            assert!(Instant::now() < until, "node never showed up in {dir:?}");
+        loop {
+            if let Some(p) = procs::snapshot()
+                .into_iter()
+                .find(|p| p.pid == pid && p.cwd.as_deref() == Some(dir))
+            {
+                return Spawned(p);
+            }
+            assert!(
+                Instant::now() < until,
+                "{program:?} never showed up in {dir:?}"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
-        s
     }
 }
 
@@ -236,8 +245,8 @@ fn wt_done_stops_dev_process_and_cleans_build() {
         String::from_utf8_lossy(&out.stderr)
     );
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(wait_gone(node.0), "the dev process is still running");
-    assert_eq!(v["stopped"][0]["pid"], node.0, "{v:#}");
+    assert!(wait_gone(node.0.pid), "the dev process is still running");
+    assert_eq!(v["stopped"][0]["pid"], node.0.pid, "{v:#}");
     assert_eq!(v["removed"], true, "{v:#}");
     assert!(!wt.exists(), "worktree directory still there");
     assert!(!fx.git(&repo, &["worktree", "list"]).contains("feat"));
@@ -252,6 +261,8 @@ fn wt_done_keeps_dirty_worktree_and_exits_1() {
     let wt = fx.wt(&repo, "wip");
     fs::write(wt.join("notes.txt"), "unsaved").unwrap();
     let node = fx.node_in(&wt);
+    // Not dev tooling: `wt done` leaves it alone.
+    let other = fx.spawn_in(&wt, Path::new("/bin/sleep"));
 
     let out = fx
         .jig_in(&repo)
@@ -261,7 +272,8 @@ fn wt_done_keeps_dirty_worktree_and_exits_1() {
     assert_eq!(out.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("uncommitted"), "{stdout}");
-    assert!(wait_gone(node.0), "the dev process is still running");
+    assert!(wait_gone(node.0.pid), "the dev process is still running");
+    assert!(alive(other.0.pid), "a non-dev process was stopped");
     assert!(!wt.join(".next").exists(), "build output kept");
     assert!(wt.join("notes.txt").exists());
     assert!(fx.git(&repo, &["worktree", "list"]).contains("wip"));
@@ -277,6 +289,43 @@ fn wt_done_keeps_dirty_worktree_and_exits_1() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(v["unsaved"].as_str().unwrap().contains("uncommitted"));
     assert!(wt.join(".next").exists());
+}
+
+#[test]
+fn wt_done_remove_takes_a_clean_unmerged_worktree() {
+    let fx = Fx::new();
+    let repo = fx.repo();
+    let wt = fx.wt(&repo, "side");
+    fs::write(wt.join("side.txt"), "x").unwrap();
+    fx.git(&wt, &["add", "-A"]);
+    fx.git(&wt, &["commit", "-q", "-m", "side"]);
+    fx.git(&wt, &["push", "-q", "-u", "origin", "side"]);
+
+    // Pushed but not merged: kept, and told about --remove.
+    let out = fx
+        .jig_in(&repo)
+        .args(["wt", "done", "side"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--remove"));
+    assert!(wt.exists());
+
+    let out = fx
+        .jig_in(&repo)
+        .args(["--json", "wt", "done", "side", "--remove"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["removed"], true, "{v:#}");
+    assert_eq!(v["branch_deleted"], false, "an unmerged branch is kept");
+    assert!(!wt.exists());
+    assert_eq!(fx.git(&repo, &["branch", "--list", "side"]), "side");
 }
 
 #[test]
@@ -301,7 +350,7 @@ fn reclaim_stops_dev_process_before_removing_a_worktree() {
 printf 'p1\nfcwd\nn%s\n' "$PWD"
 if [ "$n" -ge 1 ] && kill -0 {pid} 2>/dev/null; then printf 'p2\nfcwd\nn%s\n' {wt:?}; fi"#,
             c = count,
-            pid = node.0,
+            pid = node.0.pid,
             wt = wt,
         ),
     );
@@ -316,6 +365,9 @@ if [ "$n" -ge 1 ] && kill -0 {pid} 2>/dev/null; then printf 'p2\nfcwd\nn%s\n' {w
         String::from_utf8_lossy(&out.stderr)
     );
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(wait_gone(node.0), "the dev process is still running: {v:#}");
+    assert!(
+        wait_gone(node.0.pid),
+        "the dev process is still running: {v:#}"
+    );
     assert!(!wt.exists(), "{v:#}");
 }

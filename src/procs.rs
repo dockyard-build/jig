@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::reclaim::{Class, ItemKind, Report, WtFacts, classify_worktree};
+use crate::reclaim::{ItemKind, Report, WtFacts};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Proc {
@@ -20,6 +20,8 @@ pub struct Proc {
     pub name: String,
     #[serde(skip)]
     pub argv: Vec<String>,
+    #[serde(skip)]
+    pub exe: Option<PathBuf>,
     pub cwd: Option<PathBuf>,
     /// Cumulative CPU time.
     pub cpu_secs: f64,
@@ -75,6 +77,66 @@ fn interactive_shell(p: &Proc) -> bool {
     SHELLS.contains(&base(name)) && !p.argv.iter().any(|a| a == "-c")
 }
 
+/// Arguments language servers and editor helpers run with.
+const SERVER_ARGS: &[&str] = &[
+    "--stdio",
+    "language-server",
+    "languageserver",
+    "lsp",
+    "eslint_d",
+    "prettierd",
+    "--node-ipc",
+    "--clientProcessId",
+];
+const EDITORS: &[&str] = &[
+    "zed", "idea", "webstorm", "pycharm", "nvim", "vim", "emacs", "code", "cursor", "windsurf",
+];
+const AGENT_CLIS: &[&str] = &["claude", "codex", "aider", "gemini"];
+
+/// A GUI app or an editor: its executable is inside a `.app` bundle, or it is named like one.
+fn app_or_editor(p: &Proc) -> bool {
+    let in_bundle = |s: &str| s.contains(".app/");
+    p.exe
+        .as_deref()
+        .is_some_and(|e| in_bundle(&e.to_string_lossy()))
+        || p.argv.first().is_some_and(|a| in_bundle(a))
+        || std::iter::once(&p.name)
+            .chain(p.argv.first())
+            .any(|n| EDITORS.contains(&base(n).to_lowercase().as_str()))
+}
+
+/// An agent CLI, run directly or as a script (`node …/claude`).
+fn agent_cli(p: &Proc) -> bool {
+    std::iter::once(&p.name)
+        .chain(p.argv.iter().take(2))
+        .any(|a| AGENT_CLIS.contains(&base(a).to_lowercase().as_str()))
+}
+
+/// Run by an editor (a language server, or anything under an app or editor) or an agent CLI
+/// itself: never stopped, not even by an explicit `wt done`.
+pub fn editor_or_agent(procs: &[Proc], p: &Proc) -> bool {
+    let by: HashMap<u32, &Proc> = procs.iter().map(|q| (q.pid, q)).collect();
+    p.argv
+        .iter()
+        .any(|a| SERVER_ARGS.iter().any(|s| a == s || a.contains(s)))
+        || agent_cli(p)
+        || ancestors(procs, p.pid)
+            .iter()
+            .any(|a| by.get(a).is_some_and(|a| app_or_editor(a)))
+}
+
+/// Never stopped automatically: [`editor_or_agent`], or (unless orphaned) started from a live
+/// interactive shell or an agent CLI jig didn't launch.
+pub fn protected(procs: &[Proc], p: &Proc) -> bool {
+    let by: HashMap<u32, &Proc> = procs.iter().map(|q| (q.pid, q)).collect();
+    editor_or_agent(procs, p)
+        || (p.ppid != 1
+            && ancestors(procs, p.pid).iter().any(|a| {
+                by.get(a)
+                    .is_some_and(|a| interactive_shell(a) || agent_cli(a))
+            }))
+}
+
 /// Every process owned by this user, with CPU usage measured over a short interval.
 pub fn snapshot() -> Vec<Proc> {
     use sysinfo::{
@@ -86,6 +148,7 @@ pub fn snapshot() -> Vec<Proc> {
         .with_memory()
         .with_user(UpdateKind::OnlyIfNotSet)
         .with_cmd(UpdateKind::OnlyIfNotSet)
+        .with_exe(UpdateKind::OnlyIfNotSet)
         .with_cwd(UpdateKind::Always);
     let mut sys = System::new();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
@@ -110,6 +173,7 @@ pub fn snapshot() -> Vec<Proc> {
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect(),
+            exe: p.exe().map(Path::to_path_buf),
             cwd: p.cwd().map(Path::to_path_buf),
             cpu_secs: p.accumulated_cpu_time() as f64 / 1000.0,
             cpu_pct: p.cpu_usage(),
@@ -176,6 +240,9 @@ struct Sample {
     busy_at: u64,
     /// Start of the current run of samples at or over the CPU budget.
     over_since: Option<u64>,
+    /// Unix time of this sample.
+    #[serde(default)]
+    seen_at: u64,
 }
 
 /// Per-process CPU history across guard ticks and restarts, keyed by pid + start time.
@@ -211,14 +278,25 @@ impl History {
     pub fn update(&mut self, procs: &[Proc], now: u64, cpu_percent: f32) {
         let old = std::mem::take(&mut self.procs);
         for p in procs {
-            let over = p.cpu_pct >= cpu_percent;
-            let s = match old.get(&key(p.pid, p.start)) {
+            let prev = old.get(&key(p.pid, p.start));
+            // The average since the last tick, from cumulative CPU time; the instant reading
+            // only when there is no earlier tick to measure from.
+            let pct = match prev {
+                Some(o) if now > o.seen_at && o.seen_at > 0 => {
+                    ((p.cpu_secs - o.cpu) / (now - o.seen_at) as f64 * 100.0) as f32
+                }
+                _ => p.cpu_pct,
+            };
+            let over = pct >= cpu_percent;
+            let s = match prev {
                 None => Sample {
                     cpu: p.cpu_secs,
                     busy_at: now,
                     over_since: over.then_some(now),
+                    seen_at: now,
                 },
                 Some(o) => Sample {
+                    seen_at: now,
                     cpu: p.cpu_secs,
                     busy_at: if p.cpu_secs > o.cpu + 0.01 {
                         now
@@ -289,7 +367,7 @@ pub struct Checkout {
     pub path: PathBuf,
     /// A linked worktree, not a main checkout.
     pub linked: bool,
-    /// Clean and merged (or its branch or PR is gone): safe but for its processes and activity.
+    /// Clean, pushed, unlocked, and its branch merged or gone (C1).
     pub done: bool,
 }
 
@@ -302,9 +380,16 @@ pub struct WorktreeState {
 }
 
 impl WorktreeState {
-    /// Only repos the scan listed an item for are known.
     pub fn from_report(r: &Report) -> WorktreeState {
-        let mut checkouts: Vec<Checkout> = vec![];
+        let mut checkouts: Vec<Checkout> = r
+            .repo_paths
+            .iter()
+            .map(|p| Checkout {
+                path: p.clone(),
+                linked: false,
+                done: false,
+            })
+            .collect();
         let mut gone = vec![];
         for i in &r.items {
             if !checkouts.iter().any(|c| c.path == i.repo) {
@@ -328,18 +413,18 @@ impl WorktreeState {
     }
 }
 
-/// Would the worktree be safe to remove if nothing ran in it and it had been idle?
+/// C1: clean, nothing unpushed or unsaved, not locked, and its branch merged or gone. A closed
+/// PR alone is not enough.
 fn done(f: &WtFacts) -> bool {
-    let f = WtFacts {
-        in_use: false,
-        active_within_idle: false,
-        ..f.clone()
-    };
-    classify_worktree(&f).0 == Class::Safe
+    !f.dirty
+        && f.unpushed == Some(0)
+        && f.ignored_local.is_empty()
+        && !f.locked
+        && (f.merged || f.upstream_gone)
 }
 
 /// The dev processes to stop and why (C1/C2): dev tooling, owned by the user, with its cwd in a
-/// checkout under `roots`, not exempt, and not under a live interactive shell unless orphaned.
+/// checkout under `roots`, not exempt, and not [`protected`].
 /// Memory-critical candidates come last, largest first.
 pub fn candidates(
     procs: &[Proc],
@@ -350,12 +435,6 @@ pub fn candidates(
     exempt: &HashSet<u32>,
     now: u64,
 ) -> Vec<(Proc, KillReason)> {
-    let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
-    let under_shell = |p: &Proc| {
-        ancestors(procs, p.pid)
-            .iter()
-            .any(|a| by_pid.get(a).is_some_and(|a| interactive_shell(a)))
-    };
     let idle = Duration::from_secs(budgets.idle_hours * 3600);
     let busy = Duration::from_secs(budgets.cpu_minutes * 60);
     let mut out = vec![];
@@ -370,7 +449,7 @@ pub fn candidates(
             continue;
         }
         let orphan = p.ppid == 1;
-        if !orphan && under_shell(p) {
+        if protected(procs, p) {
             continue;
         }
         let gone = state.gone.iter().any(|g| cwd.starts_with(g));
@@ -481,6 +560,7 @@ mod tests {
             ppid,
             name: name.into(),
             argv: vec![name.into()],
+            exe: None,
             cwd: Some(cwd.into()),
             cpu_secs: 1.0,
             cpu_pct: 0.0,
@@ -630,7 +710,7 @@ mod tests {
             let mut h = History::default();
             let mut q = hot.clone();
             for t in [NOW - ago, NOW] {
-                q.cpu_secs += 600.0;
+                q.cpu_secs += ago as f64 * 1.5; // 150% between the ticks
                 h.update(std::slice::from_ref(&q), t, 90.0);
             }
             h
@@ -711,6 +791,99 @@ mod tests {
         sh.argv = vec!["sh".into(), "-c".into(), "pnpm dev".into()];
         let procs = [sh, p(10, 50, "node", WT)];
         assert!(run(&procs, &seen(&procs, 48 * H), &budgets(), &state(false)).is_empty());
+    }
+
+    #[test]
+    fn editor_servers_are_never_candidates() {
+        let mut b = budgets();
+        b.memory_critical = true;
+        // `node …/vtsls --stdio` under zed: a language server, however idle.
+        let mut ls = p(10, 9, "node", WT);
+        ls.argv = vec!["node".into(), "/x/vtsls/bin/vtsls".into(), "--stdio".into()];
+        let procs = [p(9, 1, "zed", "/"), ls];
+        assert!(protected(&procs, &procs[1]));
+        assert!(run(&procs, &seen(&procs, 48 * H), &b, &state(true)).is_empty());
+        // A plain node under a `.app` bundle.
+        let mut app = p(9, 1, "Helper", "/");
+        app.exe = Some("/Applications/Some Editor.app/Contents/MacOS/Helper".into());
+        let mut sh = p(50, 9, "sh", WT);
+        sh.argv = vec!["sh".into(), "-c".into(), "x".into()];
+        let procs = [app, sh, p(10, 50, "node", WT)];
+        assert!(editor_or_agent(&procs, &procs[2]));
+        assert!(run(&procs, &seen(&procs, 48 * H), &b, &state(true)).is_empty());
+        // Under an agent CLI jig didn't launch: protected unless orphaned.
+        let mut agent = p(9, 1, "node", "/");
+        agent.argv = vec!["node".into(), "/usr/local/bin/claude".into()];
+        let procs = [agent, p(10, 9, "node", WT)];
+        assert!(protected(&procs, &procs[0]) && protected(&procs, &procs[1]));
+        assert!(run(&procs, &seen(&procs, 48 * H), &b, &state(true)).is_empty());
+    }
+
+    #[test]
+    fn done_needs_merged_or_gone_and_unlocked() {
+        let f = WtFacts {
+            unpushed: Some(0),
+            merged: true,
+            ..WtFacts::default()
+        };
+        assert!(done(&f));
+        assert!(!done(&WtFacts {
+            locked: true,
+            ..f.clone()
+        }));
+        // A closed PR alone is not C1.
+        assert!(!done(&WtFacts {
+            merged: false,
+            pr: Some(crate::reclaim::PrState::Closed),
+            ..f.clone()
+        }));
+        assert!(done(&WtFacts {
+            merged: false,
+            upstream_gone: true,
+            ..f
+        }));
+    }
+
+    #[test]
+    fn from_report_knows_repos_without_items() {
+        let r = Report {
+            roots: vec!["/w".into()],
+            idle_days: 14,
+            repos: 1,
+            repo_paths: vec!["/w/r".into()],
+            seconds: 0,
+            in_use_checked: true,
+            partial: false,
+            items: vec![],
+            findings: vec![],
+            notes: vec![],
+        };
+        let procs = [p(10, 1, "node", "/w/r/src")];
+        assert_eq!(
+            run(
+                &procs,
+                &seen(&procs, 25 * H),
+                &budgets(),
+                &WorktreeState::from_report(&r)
+            ),
+            vec![KillReason::IdleOrphan]
+        );
+    }
+
+    #[test]
+    fn cpu_streak_uses_the_average_between_ticks() {
+        // The instant reading says idle, but 20 CPU-minutes were used in 10 minutes: 200%.
+        let mut q = p(10, 1, "node", "/w/r");
+        let mut h = History::default();
+        h.update(std::slice::from_ref(&q), NOW - 20 * 60, 90.0);
+        q.cpu_secs += 1200.0;
+        h.update(std::slice::from_ref(&q), NOW - 10 * 60, 90.0);
+        q.cpu_secs += 1200.0;
+        h.update(std::slice::from_ref(&q), NOW + 6 * 60, 90.0);
+        assert_eq!(
+            h.over_cpu_for(10, 7, NOW + 6 * 60),
+            Duration::from_secs(16 * 60)
+        );
     }
 
     #[test]

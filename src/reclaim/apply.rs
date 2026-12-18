@@ -297,7 +297,7 @@ impl Check<'_> {
 }
 
 /// The `n` processes with their cwd in `dir` (from the cwd listing), if every one is dev
-/// tooling jig may stop; else why the worktree has to stay.
+/// tooling jig may stop unattended (not exempt, not protected); else why the worktree stays.
 fn stoppable(dir: &Path, n: usize) -> std::result::Result<Vec<Proc>, String> {
     if n == 0 {
         return Ok(vec![]);
@@ -308,7 +308,7 @@ fn stoppable(dir: &Path, n: usize) -> std::result::Result<Vec<Proc>, String> {
     let inside = procs::inside(&all, dir);
     if let Some(p) = inside
         .iter()
-        .find(|p| !procs::is_dev_tool(p) || exempt.contains(&p.pid))
+        .find(|p| !procs::is_dev_tool(p) || exempt.contains(&p.pid) || procs::protected(&all, p))
     {
         return Err(format!(
             "{} (pid {}) has its cwd inside it and isn't a dev process jig may stop",

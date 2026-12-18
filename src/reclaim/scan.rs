@@ -477,6 +477,7 @@ fn scan_worktree(e: &WtEntry, rs: &RepoScan, linked: &[PathBuf], idle_days: u64)
             upstream_gone,
             pr: pr.map(|p| p.0),
             ignored_local,
+            locked: e.locked,
         },
         last_commit,
         activity,
@@ -501,17 +502,11 @@ impl Recheck {
     /// The class of the worktree at `path` (canonical) of `repo`, with `in_use` false (the
     /// caller checks processes); None when git no longer lists it.
     pub(super) fn worktree(&mut self, repo: &Path, path: &Path) -> Option<(Class, String)> {
-        let (facts, locked) = self.facts(repo, path)?;
-        let (class, reason) = classify_worktree(&facts);
-        Some(if locked && class == Class::Safe {
-            (Class::Review, "locked with `git worktree lock`".into())
-        } else {
-            (class, reason)
-        })
+        Some(classify_worktree(&self.facts(repo, path)?))
     }
 
-    /// What a scan learns about that worktree, and whether it is locked.
-    pub(crate) fn facts(&mut self, repo: &Path, path: &Path) -> Option<(WtFacts, bool)> {
+    /// What a scan learns about that worktree.
+    pub(crate) fn facts(&mut self, repo: &Path, path: &Path) -> Option<WtFacts> {
         let rs = self
             .repos
             .entry(repo.to_path_buf())
@@ -528,10 +523,7 @@ impl Recheck {
             .skip(1)
             .find(|e| e.path.canonicalize().ok().as_deref() == Some(path))?
             .clone();
-        Some((
-            scan_worktree(&e, rs, &linked, self.idle_days).facts,
-            e.locked,
-        ))
+        Some(scan_worktree(&e, rs, &linked, self.idle_days).facts)
     }
 }
 
@@ -838,10 +830,7 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
     for (((ri, e), s), size) in linked.iter().zip(wt_scans).zip(wt_sizes) {
         let Some(mut s) = s else { continue };
         s.facts.in_use = in_use(&e.path);
-        let (mut class, mut reason) = classify_worktree(&s.facts);
-        if e.locked && class == Class::Safe {
-            (class, reason) = (Class::Review, "locked with `git worktree lock`".into());
-        }
+        let (class, reason) = classify_worktree(&s.facts);
         let inside = |shared_only: bool| -> u64 {
             builds
                 .iter()
@@ -894,6 +883,7 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
         roots,
         idle_days,
         repos: repos.len(),
+        repo_paths: repos.clone(),
         seconds: t0.elapsed().as_secs(),
         in_use_checked,
         partial: partial.into_inner(),

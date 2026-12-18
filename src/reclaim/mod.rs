@@ -76,6 +76,9 @@ pub struct Report {
     pub roots: Vec<PathBuf>,
     pub idle_days: u64,
     pub repos: usize,
+    /// The main checkouts found, including ones with nothing to report.
+    #[serde(skip)]
+    pub repo_paths: Vec<PathBuf>,
     pub seconds: u64,
     /// Process working directories could be listed. When false nothing is `safe`.
     pub in_use_checked: bool,
@@ -160,6 +163,7 @@ mod tests {
             roots: vec![],
             idle_days: 14,
             repos: 1,
+            repo_paths: vec![],
             seconds: 0,
             in_use_checked: true,
             partial: false,

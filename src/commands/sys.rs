@@ -673,6 +673,7 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
             roots: vec![],
             idle_days: s.stale_days,
             repos: 0,
+            repo_paths: vec![],
             seconds: 0,
             in_use_checked: true,
             partial: false,
