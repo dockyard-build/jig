@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
-use std::io::IsTerminal;
+use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
 use anyhow::Result;
@@ -71,6 +71,32 @@ pub fn emit<T: Serialize>(ctx: &Ctx, value: &T, human: impl FnOnce() -> String) 
         print!("{}", human());
     }
     Ok(())
+}
+
+/// Ask `<prompt>? [y/N]` on stderr. `--yes` answers yes; without a terminal (or under --json)
+/// it fails with `confirmation_required` and never touches stdin.
+pub fn confirm(ctx: &Ctx, prompt: &str) -> Result<bool> {
+    if ctx.yes {
+        return Ok(true);
+    }
+    if !ctx.interactive {
+        return Err(JigError::new(
+            "confirmation_required",
+            format!("confirmation needed: {prompt}?"),
+        )
+        .with_hint("pass --yes (or --dry-run to preview)")
+        .into());
+    }
+    eprint!("{prompt}? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+/// The error for a declined prompt (exit 1).
+pub fn cancelled() -> anyhow::Error {
+    JigError::new("cancelled", "cancelled").into()
 }
 
 /// An error with a stable machine-readable code and an optional hint for the user.

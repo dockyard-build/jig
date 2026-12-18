@@ -2,12 +2,12 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::prelude::*;
@@ -19,7 +19,7 @@ use sysinfo::{Disks, MINIMUM_CPU_UPDATE_INTERVAL, ProcessesToUpdate, System};
 use crate::agents::{self, runtime};
 use crate::clutter::{self, Kind, Scan};
 use crate::config::Config;
-use crate::output::{Ctx, JigError, emit};
+use crate::output::{Ctx, JigError, cancelled, confirm, emit};
 use crate::util::{human_bytes, stdout_within};
 use crate::{paths, ports, worktree};
 
@@ -612,25 +612,6 @@ fn file_bytes(p: &Path) -> u64 {
         .map_or(0, |m| m.len())
 }
 
-fn confirm(ctx: &Ctx, what: &str) -> Result<bool> {
-    if ctx.yes {
-        return Ok(true);
-    }
-    if !ctx.interactive {
-        return Err(JigError::new(
-            "confirmation_required",
-            format!("{what} needs confirmation"),
-        )
-        .with_hint("pass --yes (or --dry-run to preview)")
-        .into());
-    }
-    eprint!("Remove these? [y/N] ");
-    std::io::stderr().flush()?;
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
-    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
-}
-
 fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Result<()> {
     let want = |k: KindArg| kind.is_none_or(|w| w == k);
     let mut scan = scan_for(s);
@@ -703,8 +684,8 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
     if !ctx.json {
         eprint!("{}", listing());
     }
-    if !confirm(ctx, "removing these")? {
-        bail!("cancelled");
+    if !confirm(ctx, "Remove these")? {
+        return Err(cancelled());
     }
 
     let (mut removed, mut skipped, mut freed) = (vec![], vec![], 0u64);

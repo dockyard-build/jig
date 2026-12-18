@@ -229,7 +229,7 @@ fn detected(task: Task, root: &Path) -> Result<Vec<Step>> {
 fn plan(ctx: &Ctx, project: &Project, task: Task) -> Result<Vec<Step>> {
     let table = trust::load_toml(project)?;
     if let Some(v) = table.get(task.key()) {
-        trust::require_table(ctx, project, &table, &mut std::io::stdin().lock())?;
+        trust::require_loaded(ctx, project, &table)?;
         let mut steps: Vec<Step> = configured(task.key(), v, task == Task::Run)?
             .into_iter()
             .map(|argv| Step {

@@ -2,7 +2,6 @@
 //!
 //! A check with `ok: true` and a `fix` is a warning (nice to have, not required).
 
-use std::io::{BufRead, Write};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
@@ -12,7 +11,7 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::detect::{self, StackKind};
-use crate::output::{Ctx, JigError, emit};
+use crate::output::{Ctx, cancelled, confirm, emit};
 use crate::paths;
 use crate::toolchain;
 use crate::trust::{self, TrustStatus};
@@ -412,22 +411,12 @@ fn fix(ctx: &Ctx, dry_run: bool) -> Result<ExitCode> {
         )?;
         return Ok(ExitCode::SUCCESS);
     }
-    if !plan.is_empty() && !ctx.yes {
-        if !ctx.interactive {
-            return Err(JigError::new(
-                "confirmation_required",
-                "refusing to install tools without confirmation",
-            )
-            .with_hint("pass --yes (or --dry-run to preview)")
-            .into());
+    if !plan.is_empty() {
+        if ctx.interactive && !ctx.yes {
+            eprint!("{}", plan_text(&plan, &unfixable));
         }
-        eprint!("{}Run these? [y/N] ", plan_text(&plan, &unfixable));
-        std::io::stderr().flush()?;
-        let mut a = String::new();
-        std::io::stdin().lock().read_line(&mut a)?;
-        if !matches!(a.trim(), "y" | "Y" | "yes") {
-            eprintln!("Aborted");
-            return Ok(ExitCode::from(1));
+        if !confirm(ctx, "Run these")? {
+            return Err(cancelled());
         }
     }
     let mut results = vec![];

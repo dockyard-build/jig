@@ -1,6 +1,5 @@
 //! `jig plugin`: list, install, remove and update plugins.
 
-use std::io::BufRead;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -9,7 +8,7 @@ use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
 use crate::brand;
-use crate::output::{Ctx, JigError, emit};
+use crate::output::{self, Ctx, emit};
 use crate::paths::plugins_dir;
 use crate::plugins;
 use crate::util::{git, run_cmd};
@@ -22,16 +21,25 @@ pub enum Action {
     Install {
         /// Git URL, `gh:owner/repo` or a path to a directory with a plugin.toml
         source: String,
+        /// Fetch and show the manifest, install nothing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Remove an installed plugin and its binaries
     Rm {
         /// Plugin name
         name: String,
+        /// Show what would be removed, remove nothing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Pull and rebuild git-installed plugins (all of them when no name is given)
     Update {
         /// Plugin name
         name: Option<String>,
+        /// List the plugins that would be pulled and rebuilt, change nothing
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -124,9 +132,9 @@ impl Manifest {
 pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
     match action {
         Action::Ls => ls(ctx),
-        Action::Install { source } => install(ctx, &source),
-        Action::Rm { name } => rm(ctx, &name),
-        Action::Update { name } => update(ctx, name.as_deref()),
+        Action::Install { source, dry_run } => install(ctx, &source, dry_run),
+        Action::Rm { name, dry_run } => rm(ctx, &name, dry_run),
+        Action::Update { name, dry_run } => update(ctx, name.as_deref(), dry_run),
     }
 }
 
@@ -151,23 +159,10 @@ fn ls(ctx: &Ctx) -> Result<()> {
     })
 }
 
-/// Ask `Install plugin? [y/N]`; the manifest summary was already shown.
-fn confirm(ctx: &Ctx, what: &str, input: &mut impl BufRead) -> Result<()> {
-    if ctx.yes {
-        return Ok(());
-    }
-    if !ctx.interactive {
-        return Err(JigError::new(
-            "confirmation_required",
-            format!("{what} needs confirmation, pass --yes to approve"),
-        )
-        .into());
-    }
-    eprint!("{what}? [y/N] ");
-    let mut line = String::new();
-    input.read_line(&mut line)?;
-    if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
-        bail!("cancelled");
+/// Ask `<what>? [y/N]` (the manifest summary was already shown); a no is `cancelled`.
+fn confirm(ctx: &Ctx, what: &str) -> Result<()> {
+    if !output::confirm(ctx, what)? {
+        return Err(output::cancelled());
     }
     Ok(())
 }
@@ -218,42 +213,77 @@ fn build(m: &Manifest, dir: &Path) -> Result<()> {
     .with_context(|| format!("building plugin `{}`", m.name))
 }
 
-/// Link (unix) or copy (elsewhere) each bin into the plugin bin dir, after checking it resolves inside `dir`.
+/// Is `link` a symlink into the plugin whose (canonical) source dir is `root`?
+fn links_into(link: &Path, root: &Path) -> bool {
+    std::fs::read_link(link).is_ok_and(|t| t.starts_with(root))
+}
+
+/// Link (unix) or copy (elsewhere) each bin into the plugin bin dir, after checking it resolves
+/// inside `dir`. Never replaces a bin another plugin (or anything else) owns; on failure the
+/// links this call created are removed again.
 fn link_bins(m: &Manifest, dir: &Path) -> Result<Vec<PathBuf>> {
     let root = dir.canonicalize()?;
     let bins = bin_dir()?;
     std::fs::create_dir_all(&bins)?;
-    let mut out = vec![];
-    for b in &m.bin {
-        let target = dir
-            .join(b)
-            .canonicalize()
-            .with_context(|| format!("bin `{b}` was not produced"))?;
-        if !target.starts_with(&root) {
-            bail!("bin `{b}` must resolve inside the plugin's directory");
+    let (mut out, mut created) = (vec![], vec![]);
+    let result = (|| -> Result<()> {
+        for b in &m.bin {
+            let target = dir
+                .join(b)
+                .canonicalize()
+                .with_context(|| format!("bin `{b}` was not produced"))?;
+            if !target.starts_with(&root) {
+                bail!("bin `{b}` must resolve inside the plugin's directory");
+            }
+            let link = bins.join(target.file_name().expect("file"));
+            let exists = std::fs::symlink_metadata(&link).is_ok();
+            // Limit: off unix bins are copies, so ownership can't be checked there.
+            if exists && cfg!(unix) && !links_into(&link, &root) {
+                bail!(
+                    "{} already exists and doesn't belong to plugin `{}`",
+                    link.display(),
+                    m.name
+                );
+            }
+            if exists {
+                std::fs::remove_file(&link)?;
+            } else {
+                created.push(link.clone());
+            }
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &link)?;
+            #[cfg(not(unix))]
+            std::fs::copy(&target, &link)?;
+            out.push(link);
         }
-        let link = bins.join(target.file_name().expect("file"));
-        let _ = std::fs::remove_file(&link);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &link)?;
-        #[cfg(not(unix))]
-        std::fs::copy(&target, &link)?;
-        out.push(link);
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for l in &created {
+            let _ = std::fs::remove_file(l);
+        }
+        return Err(e);
     }
     Ok(out)
 }
 
-fn install(ctx: &Ctx, source: &str) -> Result<()> {
+fn install(ctx: &Ctx, source: &str, dry_run: bool) -> Result<()> {
     let src_root = src_dir()?;
     std::fs::create_dir_all(&src_root)?;
     let staging = src_root.join(format!(".staging-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
-    let result = stage_and_install(ctx, source, &src_root, &staging);
+    let result = stage_and_install(ctx, source, &src_root, &staging, dry_run);
     let _ = std::fs::remove_dir_all(&staging);
     result
 }
 
-fn stage_and_install(ctx: &Ctx, source: &str, src_root: &Path, staging: &Path) -> Result<()> {
+fn stage_and_install(
+    ctx: &Ctx,
+    source: &str,
+    src_root: &Path,
+    staging: &Path,
+    dry_run: bool,
+) -> Result<()> {
     if let Some(url) = git_url(source) {
         run_cmd(
             Command::new("git")
@@ -277,17 +307,30 @@ fn stage_and_install(ctx: &Ctx, source: &str, src_root: &Path, staging: &Path) -
             brand::BIN
         );
     }
+    if dry_run {
+        return emit(
+            ctx,
+            &serde_json::json!({
+                "dry_run": true, "would_install": m.name, "version": m.version,
+                "build": m.build, "bins": m.bin,
+            }),
+            || {
+                format!(
+                    "would install plugin `{}` {} from {source}:\n{}\n",
+                    m.name,
+                    m.version.as_deref().unwrap_or(""),
+                    m.describe()
+                )
+            },
+        );
+    }
     eprintln!(
         "Install plugin `{}` {} from {source}:\n{}",
         m.name,
         m.version.as_deref().unwrap_or(""),
         m.describe()
     );
-    confirm(
-        ctx,
-        "Run this build and install",
-        &mut std::io::stdin().lock(),
-    )?;
+    confirm(ctx, "Run this build and install")?;
     std::fs::rename(staging, &dest)?;
     let done = build(&m, &dest).and_then(|()| link_bins(&m, &dest));
     let bins = match done {
@@ -304,17 +347,34 @@ fn stage_and_install(ctx: &Ctx, source: &str, src_root: &Path, staging: &Path) -
     )
 }
 
-fn rm(ctx: &Ctx, name: &str) -> Result<()> {
+fn rm(ctx: &Ctx, name: &str, dry_run: bool) -> Result<()> {
     let dir = src_dir()?.join(name);
     if name.contains(['/', '\\']) || name.starts_with('.') || !dir.is_dir() {
         bail!("plugin `{name}` is not installed");
     }
-    if let Ok(m) = Manifest::read(&dir) {
-        for b in &m.bin {
-            if let Some(f) = Path::new(b).file_name() {
-                let _ = std::fs::remove_file(bin_dir()?.join(f));
-            }
-        }
+    // Only links that resolve into this plugin: a same-named bin of another plugin stays.
+    let root = dir.canonicalize()?;
+    let links: Vec<PathBuf> = match Manifest::read(&dir) {
+        Ok(m) => m
+            .bin
+            .iter()
+            .filter_map(|b| Path::new(b).file_name())
+            .map(|f| bin_dir().map(|d| d.join(f)))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|l| links_into(l, &root))
+            .collect(),
+        Err(_) => vec![],
+    };
+    if dry_run {
+        return emit(
+            ctx,
+            &serde_json::json!({ "dry_run": true, "would_remove": name, "dir": dir, "bins": links }),
+            || format!("would remove `{name}` ({})\n", dir.display()),
+        );
+    }
+    for l in &links {
+        let _ = std::fs::remove_file(l);
     }
     std::fs::remove_dir_all(&dir)?;
     emit(ctx, &serde_json::json!({ "removed": name }), || {
@@ -322,7 +382,7 @@ fn rm(ctx: &Ctx, name: &str) -> Result<()> {
     })
 }
 
-fn update(ctx: &Ctx, name: Option<&str>) -> Result<()> {
+fn update(ctx: &Ctx, name: Option<&str>, dry_run: bool) -> Result<()> {
     let root = src_dir()?;
     let names: Vec<String> = match name {
         Some(n) => vec![n.to_string()],
@@ -334,7 +394,6 @@ fn update(ctx: &Ctx, name: Option<&str>) -> Result<()> {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect(),
     };
-    let mut updated = vec![];
     for n in &names {
         let dir = root.join(n);
         if n.contains(['/', '\\']) || !dir.is_dir() {
@@ -343,6 +402,22 @@ fn update(ctx: &Ctx, name: Option<&str>) -> Result<()> {
         if !dir.join(".git").exists() {
             bail!("plugin `{n}` was not installed from git, reinstall it to update");
         }
+    }
+    if dry_run {
+        return emit(
+            ctx,
+            &serde_json::json!({ "dry_run": true, "would_update": names }),
+            || {
+                names
+                    .iter()
+                    .map(|n| format!("would pull and rebuild `{n}`\n"))
+                    .collect()
+            },
+        );
+    }
+    let mut updated = vec![];
+    for n in &names {
+        let dir = root.join(n);
         let before = Manifest::read(&dir)?;
         git(&["pull", "--ff-only"], &dir)?;
         let m = Manifest::read(&dir)?;
@@ -350,7 +425,7 @@ fn update(ctx: &Ctx, name: Option<&str>) -> Result<()> {
             != (before.build.as_slice(), before.bin.as_slice())
         {
             eprintln!("Plugin `{n}` changed its build or bins:\n{}", m.describe());
-            confirm(ctx, "Run this build", &mut std::io::stdin().lock())?;
+            confirm(ctx, "Run this build")?;
         }
         build(&m, &dir)?;
         link_bins(&m, &dir)?;

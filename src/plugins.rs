@@ -203,6 +203,9 @@ pub fn exec(ctx: &Ctx, project: &Project, name: &str, args: &[OsString]) -> Resu
     }
     if ctx.json {
         cmd.env(var("JSON"), "1");
+    } else {
+        // An inherited JIG_JSON would make the plugin print JSON nobody asked for.
+        cmd.env_remove(var("JSON"));
     }
     // JIG_CD_FILE (from `jig init`) is inherited from our own environment untouched.
     let status = cmd

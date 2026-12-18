@@ -1,11 +1,9 @@
-use std::io::{BufRead, Write};
-
 use anyhow::Result;
 use clap::Subcommand;
 use serde_json::json;
 
 use crate::git;
-use crate::output::{Ctx, JigError, emit};
+use crate::output::{Ctx, JigError, cancelled, confirm, emit};
 use crate::util::git as run_git;
 
 #[derive(Subcommand)]
@@ -102,26 +100,13 @@ fn clean(ctx: &Ctx, root: &std::path::Path, dry_run: bool) -> Result<()> {
         eprintln!("nothing to clean");
         return emit(ctx, &json!({"deleted": names, "kept": kept}), String::new);
     }
-    if !ctx.yes {
-        if !ctx.interactive {
-            return Err(JigError::new(
-                "confirmation_required",
-                "refusing to delete branches without confirmation",
-            )
-            .with_hint("pass --yes (or --dry-run to preview)")
-            .into());
-        }
+    if ctx.interactive && !ctx.yes {
         for n in &names {
             eprintln!("  {n}");
         }
-        eprint!("Delete these branches? [y/N] ");
-        std::io::stderr().flush()?;
-        let mut a = String::new();
-        std::io::stdin().lock().read_line(&mut a)?;
-        if !matches!(a.trim(), "y" | "Y" | "yes") {
-            eprintln!("Aborted");
-            return emit(ctx, &json!({"deleted": [], "kept": kept}), String::new);
-        }
+    }
+    if !confirm(ctx, "Delete these branches")? {
+        return Err(cancelled());
     }
     let mut deleted = Vec::new();
     for c in &doomed {

@@ -149,12 +149,17 @@ pub fn confirm(commands: &[String], input: &mut impl BufRead) -> Result<bool> {
 
 /// Gate for anything that runs project-defined commands.
 pub fn require(ctx: &Ctx, project: &Project) -> Result<()> {
+    require_loaded(ctx, project, &load_toml(project)?)
+}
+
+/// [`require`] for a table the caller already loaded.
+pub fn require_loaded(ctx: &Ctx, project: &Project, t: &toml::Table) -> Result<()> {
     // Never touch stdin unless asking: under `jig mcp` it is the protocol channel, and its
     // reader holds the stdin lock.
     if !ctx.interactive {
-        return require_with(ctx, project, &mut std::io::empty());
+        return require_table(ctx, project, t, &mut std::io::empty());
     }
-    require_with(ctx, project, &mut std::io::stdin().lock())
+    require_table(ctx, project, t, &mut std::io::stdin().lock())
 }
 
 pub fn require_with(ctx: &Ctx, project: &Project, input: &mut impl BufRead) -> Result<()> {

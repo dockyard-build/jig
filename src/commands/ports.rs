@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 use serde_json::json;
 
-use crate::output::{Ctx, JigError, emit};
+use crate::output::{Ctx, JigError, cancelled, confirm, emit};
 use crate::paths;
 use crate::ports::{self, Listener};
 use crate::worktree;
@@ -146,21 +146,11 @@ fn free(ctx: &Ctx, project: &paths::Project, port: u32, dry_run: bool) -> Result
             format!("would stop {} process(es)\n", pids.len())
         });
     }
-    if !ctx.yes {
-        if !ctx.interactive {
-            return Err(JigError::new(
-                "confirmation_required",
-                format!("stopping what is on port {port} needs confirmation"),
-            )
-            .with_hint("pass --yes (or --dry-run to preview)")
-            .into());
-        }
-        eprint!("Stop {} process(es)? [y/N] ", pids.len());
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
-        if !matches!(line.trim(), "y" | "Y" | "yes") {
-            anyhow::bail!("cancelled");
-        }
+    if !confirm(
+        ctx,
+        &format!("Stop {} process(es) on port {port}", pids.len()),
+    )? {
+        return Err(cancelled());
     }
     let (mut killed, mut released) = (vec![], vec![]);
     for l in &found {
