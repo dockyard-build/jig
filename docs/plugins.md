@@ -3,7 +3,7 @@
 A plugin is any executable named `jig-<name>`. If it is on `PATH`, or in jig's plugin directory, `jig <name> ...` runs it with the remaining arguments. It behaves like `git foo` finding `git-foo`.
 
 - A plugin can never shadow a built-in command (`jig deploy` is always jig's).
-- A plugin runs in your current directory with context in its environment: `JIG_VERSION`, `JIG_PROJECT_ROOT`, `JIG_CONFIG`, `JIG_STATE_DIR`, `JIG_WORKTREE` (inside a linked worktree) and `JIG_JSON=1` under `--json`. Its exit code becomes jig's.
+- A plugin runs in your current directory with context in its environment: `JIG_VERSION`, `JIG_PROJECT_ROOT`, `JIG_CONFIG`, `JIG_STATE_DIR`, `JIG_WORKTREE` (inside a linked worktree) and `JIG_JSON=1` under `--json` (and only then, even if your shell exports it). Its exit code becomes jig's.
 - The plugin directory is `~/.local/share/jig/plugins/bin/` (`$JIG_DATA_DIR/plugins/bin`).
 
 ## Managing plugins
@@ -15,7 +15,9 @@ jig plugin update [name]           # pull and rebuild git-installed plugins
 jig plugin rm <name>
 ```
 
-`install` shows the plugin's manifest (name, build command, executables) and asks before it builds anything. With no terminal it needs `--yes`.
+`install` shows the plugin's manifest (name, build command, executables) and asks before it builds anything. With no terminal it needs `--yes`. `update` asks again only when the pull changed the build command or the executables; when they are unchanged it rebuilds without asking, so the build then runs whatever the new commit's sources do. `install`, `update` and `rm` take `--dry-run`.
+
+Linking never replaces an executable another plugin (or anything else) put in the plugin bin dir, and `rm` removes only the links that point into the removed plugin.
 
 ## plugin.toml
 

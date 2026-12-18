@@ -67,7 +67,7 @@ Run `jig` with no arguments for a home screen: the project, branch, agents, port
 | `deploy status\|wait\|logs\|rollback` | `wait [--timeout 10m] [--interval 5s]` polls until the deployment is ready (exit 0), failed or timed out (exit 1) |
 | `run`, `check [--only a,b]`, `build`, `test` | The project's own commands (a trusted `jig.toml`) or the detected ones, each with `--dry-run` |
 | `env diff\|check\|pull` | Compare `.env` with `.env.example`; pull values from a secrets provider. Prints key names, never values |
-| `status`, `save`, `sync`, `pull`, `branch`, `pr`, `prs`, `ci` | Everyday git and GitHub (`pr`, `prs` and `ci` need `gh`) |
+| `status`, `save`, `sync`, `pull`, `branch`, `pr`, `prs`, `ci` | Everyday git and GitHub (`pr`, `prs` and `ci` need `gh`). `save` commits every tracked change, staged or not (like `git add -u`), plus untracked files with `--all` |
 | `wt new\|ls\|rm`, `ports` | Git worktrees, each with its own port block; what is listening |
 | `agent new\|ls\|attach\|logs\|stop\|review\|pr\|merge\|rm` | Coding agents in parallel worktrees: [docs/agents.md](docs/agents.md) |
 | `sys [--watch]`, `sys clean` | Machine load and stale dev clutter; `clean` frees it |
