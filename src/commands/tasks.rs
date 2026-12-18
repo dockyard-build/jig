@@ -238,14 +238,7 @@ fn plan(ctx: &Ctx, project: &Project, task: Task) -> Result<Vec<Step>> {
                 sep: false,
             })
             .collect();
-        // Repeated labels get -2, -3 so `--only` can tell them apart.
-        let names: Vec<String> = steps.iter().map(|s| s.name.clone()).collect();
-        for (i, s) in steps.iter_mut().enumerate() {
-            let n = names[..i].iter().filter(|x| **x == names[i]).count();
-            if n > 0 {
-                s.name = format!("{}-{}", s.name, n + 1);
-            }
-        }
+        dedupe(&mut steps);
         return Ok(steps);
     }
     let steps = detected(task, &project.root)?;
@@ -261,6 +254,25 @@ fn plan(ctx: &Ctx, project: &Project, task: Task) -> Result<Vec<Step>> {
         );
     }
     Ok(steps)
+}
+
+/// Repeated names get -2, -3 (the next suffix no step already has) so `--only` can tell them apart.
+fn dedupe(steps: &mut [Step]) {
+    let mut taken: std::collections::HashSet<String> =
+        steps.iter().map(|s| s.name.clone()).collect();
+    let mut seen = std::collections::HashSet::new();
+    for s in steps.iter_mut() {
+        if seen.insert(s.name.clone()) {
+            continue;
+        }
+        let base = s.name.clone();
+        let n = (2..)
+            .find(|n| !taken.contains(&format!("{base}-{n}")))
+            .unwrap();
+        s.name = format!("{base}-{n}");
+        taken.insert(s.name.clone());
+        seen.insert(s.name.clone());
+    }
 }
 
 /// Name of the worktree `root` is in ("." for the main checkout).
@@ -281,8 +293,7 @@ fn port_block(project: &Project) -> Result<ports::Block> {
 }
 
 /// Replace `{{port}}` (the only variable) in every token. The worktree's port block is
-/// allocated only when a token needs it or `always` (`run`); if that fails for a task that
-/// doesn't need it, warn and carry on without PORT.
+/// allocated only when a token needs it or `always` (`run`).
 fn ports_for(project: &Project, steps: &mut [Step], always: bool) -> Result<Option<ports::Block>> {
     let used = steps
         .iter()
@@ -290,14 +301,8 @@ fn ports_for(project: &Project, steps: &mut [Step], always: bool) -> Result<Opti
     if !used && !always {
         return Ok(None);
     }
-    let block = match port_block(project) {
-        Ok(b) => b,
-        Err(e) if !always => {
-            eprintln!("warning: no port block, PORT not set: {e:#}");
-            return Ok(None);
-        }
-        Err(e) => return Err(e),
-    };
+    // Allocation is only attempted when it is needed, so a failure is an error.
+    let block = port_block(project)?;
     let port = block.base.to_string();
     for a in steps.iter_mut().flat_map(|s| s.argv.iter_mut()) {
         *a = a.replace("{{port}}", &port);
@@ -400,13 +405,21 @@ fn run_steps(
     Report { steps: results, ok }
 }
 
+/// Indexes of the steps `o` names: by name first, else by 1-based position.
+fn matching(steps: &[Step], o: &str) -> Vec<usize> {
+    let by_name: Vec<usize> = (0..steps.len()).filter(|&i| steps[i].name == o).collect();
+    if !by_name.is_empty() {
+        return by_name;
+    }
+    match o.parse::<usize>() {
+        Ok(n) if (1..=steps.len()).contains(&n) => vec![n - 1],
+        _ => vec![],
+    }
+}
+
 /// The steps `--only` names (all when empty); an unknown name is a usage error.
 fn select(steps: Vec<Step>, only: &[String]) -> Result<Vec<Step>> {
-    let is = |i: usize, st: &Step, o: &String| *o == st.name || *o == (i + 1).to_string();
-    if let Some(bad) = only
-        .iter()
-        .find(|o| !steps.iter().enumerate().any(|(i, st)| is(i, st, o)))
-    {
+    if let Some(bad) = only.iter().find(|o| matching(&steps, o).is_empty()) {
         let names: Vec<String> = steps
             .iter()
             .enumerate()
@@ -421,10 +434,11 @@ fn select(steps: Vec<Step>, only: &[String]) -> Result<Vec<Step>> {
     if only.is_empty() {
         return Ok(steps);
     }
+    let keep: Vec<usize> = only.iter().flat_map(|o| matching(&steps, o)).collect();
     Ok(steps
         .into_iter()
         .enumerate()
-        .filter(|(i, s)| only.iter().any(|o| is(*i, s, o)))
+        .filter(|(i, _)| keep.contains(i))
         .map(|(_, s)| s)
         .collect())
 }
@@ -510,5 +524,37 @@ pub fn run_dev(ctx: &Ctx, o: Opts) -> Result<ExitCode> {
         } else {
             ExitCode::FAILURE
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steps(names: &[&str]) -> Vec<Step> {
+        names.iter().map(|n| Step::new(n, &["x"], false)).collect()
+    }
+
+    fn names(s: &[Step]) -> Vec<&str> {
+        s.iter().map(|s| s.name.as_str()).collect()
+    }
+
+    #[test]
+    fn dedupe_never_collides() {
+        let mut s = steps(&["lint", "lint", "lint-2", "lint"]);
+        dedupe(&mut s);
+        assert_eq!(names(&s), ["lint", "lint-3", "lint-2", "lint-4"]);
+    }
+
+    #[test]
+    fn only_prefers_names_over_positions() {
+        let s = steps(&["a", "2", "c"]);
+        // "2" is a label here, so it is not the second position.
+        assert_eq!(
+            names(&select(steps(&["a", "2", "c"]), &["2".into()]).unwrap()),
+            ["2"]
+        );
+        assert_eq!(matching(&s, "3"), vec![2]);
+        assert!(select(steps(&["a", "b"]), &["3".into()]).is_err());
     }
 }

@@ -398,3 +398,16 @@ fn gnumakefile_wins_over_makefile() {
     assert!(fx.jig(&["build"]).status.success());
     assert!(!fx.jig(&["test"]).status.success());
 }
+
+#[test]
+fn port_allocation_failure_is_an_error_when_the_command_needs_a_port() {
+    let fx = Fx::new(
+        &["mytool"],
+        &[("jig.toml", "build = \"mytool {{port}}\"\n")],
+    );
+    assert!(fx.jig(&["--yes", "trust"]).status.success());
+    fs::write(fx.tmp.path().join("state/ports.json"), "not json").unwrap();
+    let o = fx.jig(&["build"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(fx.log().is_empty());
+}
