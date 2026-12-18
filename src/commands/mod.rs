@@ -7,6 +7,7 @@ pub mod deploy;
 pub mod doctor;
 pub mod env;
 pub mod gh;
+pub mod guard;
 pub mod home;
 pub mod install;
 pub mod mcp;

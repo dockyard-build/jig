@@ -8,9 +8,9 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    agent, branch, clean, clone, config, deploy, doctor, env, gh, home, install, mcp, open, perf,
-    plugin, ports, provider, reclaim, save, shell, start, status, sync, sys, tasks, trust, upgrade,
-    wt,
+    agent, branch, clean, clone, config, deploy, doctor, env, gh, guard, home, install, mcp, open,
+    perf, plugin, ports, provider, reclaim, save, shell, start, status, sync, sys, tasks, trust,
+    upgrade, wt,
 };
 
 #[derive(Parser)]
@@ -137,6 +137,12 @@ pub enum Commands {
 
     /// Report agent worktrees and build output that could be removed; --apply removes the safe ones
     Reclaim(reclaim::Opts),
+
+    /// Watch disk, memory and dev processes and keep them within budgets (resident, as a service)
+    Guard {
+        #[command(subcommand)]
+        action: guard::Action,
+    },
 
     /// Run the project's dev command with this worktree's ports (`run`, else `dev`/`start`, cargo, go, make)
     Run(tasks::Opts),
@@ -281,6 +287,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::Install(o) => install::run(ctx, o),
         Commands::Sys(o) => sys::run(ctx, o),
         Commands::Reclaim(o) => reclaim::run(ctx, o),
+        Commands::Guard { action } => guard::run(ctx, action),
         Commands::Status => status::run(ctx),
         Commands::Save(o) => save::run(ctx, o),
         Commands::Sync(o) => sync::sync(ctx, o),

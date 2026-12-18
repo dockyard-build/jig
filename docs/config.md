@@ -24,6 +24,15 @@ Layers, highest first: environment, project `jig.toml`, global config.
 | `sys.scan_roots` | list of strings | `["~"]` | global only | Directories `jig sys` and `jig reclaim` scan for repos, worktrees and build output. They decide where `jig sys clean` and `jig reclaim --apply` may delete. |
 | `sys.scan_depth` | integer | `6` | any | How deep to scan below each root. |
 | `sys.stale_days` | integer | `14` | global only | Only dirs untouched for this many days are listed or removed. Also the idle window for `jig reclaim`: worktrees and build output active more recently are kept. |
+| `guard.sample_secs` | integer | `5` | global only | Seconds between `jig guard` samples of free disk, memory pressure and dev processes. |
+| `guard.scan_mins` | integer | `10` | global only | Minutes between the guard's full reclaim scans; free space dropping more than 2 GB, or crossing a threshold, scans sooner. |
+| `guard.disk_warn_gb` | integer | `20` | global only | Notify (once per crossing) when free disk falls under this many GB. |
+| `guard.disk_critical_gb` | integer | `10` | global only | Under this, the guard removes safe build output (oldest first), then safe worktrees, then runs `pnpm store prune`, until `guard.disk_target_gb` is free. Never `review` or `keep` items. |
+| `guard.disk_target_gb` | integer | `30` | global only | Free GB at which the guard stops removing. |
+| `guard.cpu_percent` | integer | `90` | global only | CPU percent (of one core) at which a dev process counts as busy. |
+| `guard.cpu_minutes` | integer | `15` | global only | A dev process busy this long, orphaned or in an agent worktree, is stopped. |
+| `guard.idle_hours` | integer | `24` | global only | An orphaned dev process, or one in a merged clean worktree, with no CPU use this long is stopped. |
+| `guard.mode` | `auto` or `notify` | `auto` | global only | `notify` makes the guard only notify and log what it would remove or stop. |
 | `git.merge_method` | `squash`, `merge` or `rebase` | `squash` | any | How `jig agent merge` merges a pull request. |
 | `agent.default` | string | none (asked on first use) | any | Agent provider `jig agent new` uses when `--agent` is not given. |
 | `agent.idle_minutes` | integer | `5` | any | Minutes without log output after which a supervised agent shows as waiting. |

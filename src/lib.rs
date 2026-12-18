@@ -7,6 +7,7 @@ pub mod config;
 pub mod detect;
 pub mod dotenv;
 pub mod git;
+pub mod guard;
 pub mod output;
 pub mod paths;
 pub mod plugins;

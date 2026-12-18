@@ -815,7 +815,7 @@ pub(crate) fn now_rfc3339() -> String {
 }
 
 /// Civil-from-days (Howard Hinnant's algorithm), UTC.
-fn rfc3339(secs: i64) -> String {
+pub(crate) fn rfc3339(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

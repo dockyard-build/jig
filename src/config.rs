@@ -85,6 +85,7 @@ fn is_local_only(key: &str) -> bool {
             | "mcp.allow_writes"
             | "update.check"
     ) || key.starts_with("templates.sources.")
+        || key.starts_with("guard.")
         || key.rsplit('.').next() == Some("cmd")
         || (key.starts_with("agent.") && key.rsplit('.').next() == Some("auto"))
 }

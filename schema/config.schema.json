@@ -41,6 +41,60 @@
         }
       }
     },
+    "guard": {
+      "type": "object",
+      "description": "`jig guard` budgets. Global file only: a cloned repo must not loosen what the watcher may delete or stop.",
+      "properties": {
+        "sample_secs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Seconds between samples of free disk, memory pressure and processes (default 5)."
+        },
+        "scan_mins": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Minutes between full reclaim scans (default 10); a drop of more than 2 GB or a threshold crossing scans sooner."
+        },
+        "disk_warn_gb": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Notify when free disk falls under this many GB (default 20)."
+        },
+        "disk_critical_gb": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Under this many GB free, remove safe build output, then safe worktrees, then prune the pnpm store (default 10)."
+        },
+        "disk_target_gb": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Stop removing once this many GB are free (default 30)."
+        },
+        "cpu_percent": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "A dev process at or over this CPU percent (of one core) is busy (default 90)."
+        },
+        "cpu_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Stop an orphaned or worktree dev process busy for this many minutes (default 15)."
+        },
+        "idle_hours": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Stop an orphaned dev process, or one in a finished worktree, after this many hours without CPU use (default 24)."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "notify"
+          ],
+          "description": "`auto` acts; `notify` only notifies and logs what it would do (default auto)."
+        }
+      }
+    },
     "templates": {
       "type": "object",
       "properties": {
