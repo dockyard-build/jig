@@ -189,7 +189,7 @@ impl Server {
             return Err(usage(format!("`cwd` {} is not a directory", cwd.display())));
         }
         let cli = Cli::try_parse_from(argv).map_err(|e| usage(e.to_string()))?;
-        // ponytail: one process-wide cwd, so tool calls are serialised; per-call cwd would
+        // Limit: one process-wide cwd, so tool calls are serialised; per-call cwd would
         // need every command to take its directory as an argument.
         let _guard = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         in_dir(&cwd, || {

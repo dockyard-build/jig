@@ -114,7 +114,7 @@ pub fn discover() -> Vec<Plugin> {
 /// Ask the plugin to describe itself (`--jig-describe`, 2s limit). Failures are ignored.
 pub fn describe(p: &mut Plugin) {
     let body = stdout_within(
-        Command::new(&p.path).arg("--jig-describe"),
+        Command::new(&p.path).arg(brand::DESCRIBE_FLAG),
         Duration::from_secs(2),
     );
     if let Some(d) = body.and_then(|b| serde_json::from_str::<Described>(&b).ok()) {

@@ -5,6 +5,7 @@ use anyhow::{Result, bail};
 use serde_json::json;
 
 use super::shell;
+use crate::detect;
 use crate::output::{Ctx, emit};
 use crate::util::run_cmd_err;
 use crate::worktree::detected_install;
@@ -27,12 +28,13 @@ pub fn run(ctx: &Ctx, repo: &str, dir: Option<PathBuf>, no_install: bool) -> Res
             .arg(&target),
     )?;
     if !no_install {
-        match detected_install(&target) {
-            Some(argv) => {
-                eprintln!("Running `{}`...", argv.join(" "));
-                run_cmd_err(Command::new(&argv[0]).args(&argv[1..]).current_dir(&target))?;
-            }
-            None => eprintln!("No dependencies to install"),
+        if let Err(e) = detect::detect(&target) {
+            eprintln!("warning: skipping dependency install: {e:#}");
+        } else if let Some(argv) = detected_install(&target) {
+            eprintln!("Running `{}`...", argv.join(" "));
+            run_cmd_err(Command::new(&argv[0]).args(&argv[1..]).current_dir(&target))?;
+        } else {
+            eprintln!("No dependencies detected, skipping dependency install");
         }
     }
     let abs = target.canonicalize()?;

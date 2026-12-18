@@ -260,13 +260,13 @@ fn sh(kind: Kind, name: &str, ops: &str) -> String {
         r#"#!/bin/sh
 # {kind} provider `{name}` for {bin}. Protocol: {doc}
 set -eu
-if [ "${{1:-}}" = "--jig-describe" ]; then
+if [ "${{1:-}}" = "{flag}" ]; then
   echo '{describe}'
   exit 0
 fi
 # One JSON request on stdin: {{"protocol":1,"kind":"{kind}","op":"…","params":{{…}},"context":{{…}}}}
 request=$(cat)
-# jig always writes "op" before "params", so its first occurrence is the op (no jq needed;
+# {bin} always writes "op" before "params", so its first occurrence is the op (no jq needed;
 # use jq for params, e.g. `printf '%s' "$request" | jq -r .params.target`).
 op=${{request#*\"op\":\"}}
 op=${{op%%\"*}}
@@ -284,6 +284,7 @@ case "$op" in
 esac
 "#,
         bin = brand::BIN,
+        flag = brand::DESCRIBE_FLAG,
         doc = PROTOCOL_DOC,
         cases = kind.ops().join("|"),
         describe = describe(kind, name, ops)
@@ -309,7 +310,7 @@ def event(message, **fields):
     print(json.dumps({{"event": "progress", "message": message, **fields}}), flush=True)
 
 
-if sys.argv[1:] == ["--jig-describe"]:
+if sys.argv[1:] == ["{flag}"]:
     respond({{"kind": KIND, "name": NAME, "ops": OPS, "protocol": 1}})
 
 request = json.load(sys.stdin)
@@ -321,6 +322,7 @@ if op not in OPS:
 respond({{"ok": True, "result": {{}}}})
 "#,
         bin = brand::BIN,
+        flag = brand::DESCRIBE_FLAG,
         doc = PROTOCOL_DOC
     )
 }
@@ -335,7 +337,7 @@ const respond = (doc, code = 0) => {{
   process.stdout.write(JSON.stringify(doc) + "\n", () => process.exit(code));
 }};
 
-if (process.argv[2] === "--jig-describe") {{
+if (process.argv[2] === "{flag}") {{
   respond({{ kind: KIND, name: NAME, ops: OPS, protocol: 1 }});
 }} else {{
   let input = "";
@@ -351,6 +353,7 @@ if (process.argv[2] === "--jig-describe") {{
 }}
 "#,
         bin = brand::BIN,
+        flag = brand::DESCRIBE_FLAG,
         doc = PROTOCOL_DOC
     )
 }
@@ -399,7 +402,7 @@ fn respond(doc: Value, code: i32) -> ! {{
 }}
 
 fn main() {{
-    if std::env::args().nth(1).as_deref() == Some("--jig-describe") {{
+    if std::env::args().nth(1).as_deref() == Some("{flag}") {{
         respond(json!({{"kind": KIND, "name": NAME, "ops": OPS, "protocol": 1}}), 0);
     }}
     let mut input = String::new();
@@ -415,6 +418,7 @@ fn main() {{
 }}
 "##,
         bin = brand::BIN,
+        flag = brand::DESCRIBE_FLAG,
         doc = PROTOCOL_DOC
     )
 }

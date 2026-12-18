@@ -137,7 +137,7 @@ impl Provider for Exec {
     /// From `--jig-describe`; empty if the provider doesn't answer within 2s.
     fn ops(&self) -> Vec<String> {
         stdout_within(
-            Command::new(&self.path).arg("--jig-describe"),
+            Command::new(&self.path).arg(crate::brand::DESCRIBE_FLAG),
             Duration::from_secs(2),
         )
         .and_then(|s| serde_json::from_str::<Described>(&s).ok())

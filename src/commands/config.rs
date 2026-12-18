@@ -136,7 +136,7 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 }
                 std::fs::write(&path, "")?;
             }
-            // ponytail: whitespace split, so an editor path containing spaces needs a wrapper script.
+            // Limit: whitespace split, so an editor path containing spaces needs a wrapper script.
             let editor = config::editor(&cfg, "vi");
             let mut words = editor.split_whitespace();
             let Some(bin) = words.next() else {

@@ -250,7 +250,7 @@ impl Config {
         let mut keys = Vec::new();
         flatten("", &self.global, &mut keys);
         flatten("", &self.project, &mut keys);
-        // ponytail: env-only keys are not listed (env names can't be mapped back to dotted keys).
+        // Limit: env-only keys are not listed (env names can't be mapped back to dotted keys).
         keys.into_iter()
             .filter_map(|k| self.get(&k).map(|v| (k, v)))
             .collect()

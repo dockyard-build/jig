@@ -7,8 +7,12 @@ use super::super::template::Template;
 use crate::providers::Kind;
 use serde_json::Value;
 
+/// `@ENV@` in a template stands for the env prefix (`JIG_` unless renamed in brand.rs).
 fn tpl(name: &str, ops: &str) -> Box<dyn Provider> {
-    let table: toml::Table = ops.parse().expect("built-in template is valid TOML");
+    let table: toml::Table = ops
+        .replace("@ENV@", crate::brand::ENV_PREFIX)
+        .parse()
+        .expect("built-in template is valid TOML");
     Box::new(Template::new(Kind::Deploy, name, table))
 }
 
@@ -20,7 +24,7 @@ pub fn all() -> Vec<Box<dyn Provider>> {
 deploy = ["vercel", "deploy", "{{args}}"]
 deploy_prod = ["vercel", "deploy", "{{args}}", "--prod"]
 deploy_env = ["vercel", "deploy", "{{args}}", "--target", "{{env}}"]
-status = { sh = 'vercel inspect "${JIG_VAR_TARGET:?a target is required}" 2>&1', capture = true }
+status = { sh = 'vercel inspect "${@ENV@VAR_TARGET:?a target is required}" 2>&1', capture = true }
 logs = ["vercel", "logs", "{{target}}"]
 rollback = ["vercel", "rollback", "{{target}}"]
 "#,

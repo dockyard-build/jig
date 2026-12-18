@@ -42,7 +42,7 @@ pub fn check_version(v: &str) -> Result<()> {
     } else {
         Err(JigError::new(
             "bad_version",
-            format!("`{v}` is not a version jig will pass on"),
+            format!("`{v}` is not a version {} will pass on", brand::BIN),
         )
         .with_hint("versions use letters, digits and . - _ ^ ~ > = < *")
         .into())

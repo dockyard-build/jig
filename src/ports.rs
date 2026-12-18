@@ -115,7 +115,7 @@ pub fn block_for(project: &Project, worktree: &str) -> Result<Block> {
             return make(base, size, e.index);
         }
         let used: BTreeSet<u32> = v.iter().map(|e| e.index).collect();
-        // ponytail: lsof runs under the state lock, once per allocation.
+        // Limit: lsof runs under the state lock, once per allocation.
         let busy: BTreeSet<u32> = listeners()
             .unwrap_or_default()
             .into_iter()

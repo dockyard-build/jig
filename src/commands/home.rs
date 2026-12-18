@@ -32,7 +32,7 @@ fn quiet(ctx: &Ctx, f: impl FnOnce(&Ctx) -> Result<()>) -> Option<Value> {
 /// Doctor checks that aren't plain "ok", as "name: fix" lines. Skips (with a note) when slow.
 fn warnings() -> Vec<String> {
     let (tx, rx) = mpsc::channel();
-    // ponytail: a slow probe keeps running detached until exit; fine for a short-lived process.
+    // Limit: a slow probe keeps running detached until exit; fine for a short-lived process.
     std::thread::spawn(move || {
         let _ = tx.send(doctor::quick_checks());
     });

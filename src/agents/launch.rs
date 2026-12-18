@@ -71,7 +71,10 @@ pub fn default_agent(ctx: &Ctx, cfg: &mut Config, project: &Project) -> Result<S
         cfg,
         project,
         "agent.default",
-        "Which coding agent should jig launch by default?",
+        &format!(
+            "Which coding agent should {} launch by default?",
+            brand::BIN
+        ),
         &options,
         Scope::Global,
     )

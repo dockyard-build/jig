@@ -6,6 +6,10 @@ pub const PROVIDER_PREFIX: &str = "jig-provider-";
 pub const ENV_PREFIX: &str = "JIG_";
 pub const DIR: &str = "jig";
 pub const PROJECT_FILE: &str = "jig.toml";
+/// The manifest a template directory may carry.
+pub const TEMPLATE_FILE: &str = "jig-template.toml";
+/// The argument that asks a plugin or provider executable to describe itself.
+pub const DESCRIBE_FLAG: &str = "--jig-describe";
 /// Where releases live. Update when the repo is renamed.
 pub const REPO_URL: &str = "https://github.com/sneddonisaac/thunk";
 pub const RELEASES_API: &str = "https://api.github.com/repos/sneddonisaac/thunk/releases/latest";

@@ -68,7 +68,7 @@ fn normalise(tag: &str) -> Option<String> {
 }
 
 /// Is `latest` a newer release than `current`? Unparseable means no.
-// ponytail: a pre-release only sorts below its own release; two pre-releases of the same
+// Limit: a pre-release only sorts below its own release; two pre-releases of the same
 // version compare equal (no identifier ordering). Upgrade to the `semver` crate if that matters.
 pub fn is_newer(latest: &str, current: &str) -> bool {
     match (parse(latest), parse(current)) {

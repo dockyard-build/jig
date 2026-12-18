@@ -87,9 +87,10 @@ impl Manifest {
         }
         if m.protocol != 1 {
             bail!(
-                "plugin `{}` needs protocol {}, this jig speaks 1",
+                "plugin `{}` needs protocol {}, this {} speaks 1",
                 m.name,
-                m.protocol
+                m.protocol,
+                brand::BIN
             );
         }
         for b in &m.bin {

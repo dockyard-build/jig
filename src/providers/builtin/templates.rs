@@ -27,7 +27,7 @@ use crate::util::run_cmd_err;
 
 /// Built-in stacks, as bare template names.
 pub const STACKS: [&str; 3] = ["nextjs", "rust", "rust-lib"];
-const MANIFEST: &str = "jig-template.toml";
+const MANIFEST: &str = brand::TEMPLATE_FILE;
 
 pub fn all() -> Vec<Box<dyn Provider>> {
     vec![Box::new(Git), Box::new(Builtin)]

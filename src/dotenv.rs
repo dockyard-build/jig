@@ -206,8 +206,9 @@ pub fn write_private(path: &Path, content: &str) -> Result<()> {
     let (mut f, tmp) = (0..8)
         .find_map(|i| {
             let tmp = path.with_file_name(format!(
-                ".{}.jig-tmp-{}-{}",
+                ".{}.{}-tmp-{}-{}",
                 name.trim_start_matches('.'),
+                crate::brand::DIR,
                 std::process::id(),
                 nanos + i
             ));

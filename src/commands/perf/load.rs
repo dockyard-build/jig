@@ -166,7 +166,7 @@ async fn worker(
             Err(e) => Err(e),
         };
         let micros = t.elapsed().as_micros().clamp(1, 60_000_000) as u64;
-        // ponytail: one global lock per request; per-worker stats merged at the end if this ever bottlenecks.
+        // Limit: one global lock per request; per-worker stats merged at the end if this ever bottlenecks.
         let failed = {
             let mut s = stats.lock().unwrap();
             match result {

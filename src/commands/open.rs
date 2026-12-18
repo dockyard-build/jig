@@ -13,7 +13,7 @@ pub fn run(ctx: &Ctx, path: &Path) -> Result<()> {
     }
     // Global config only: a project jig.toml must not pick the program we run.
     let editor = config::editor(&Config::load_cwd()?, "code");
-    // ponytail: whitespace split, so an editor path containing spaces needs a wrapper script.
+    // Limit: whitespace split, so an editor path containing spaces needs a wrapper script.
     let mut words = editor.split_whitespace();
     let Some(bin) = words.next() else {
         bail!("editor is empty")

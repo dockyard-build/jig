@@ -1,5 +1,5 @@
 //! Running an agent: in a tmux session when tmux is installed, else as a detached process.
-//! Either way the command runs under `sh -c WRAP sh <argv…>`, which records its exit code.
+//! Either way the command runs under `sh -c <wrap()> sh <argv…>`, which records its exit code.
 //! jig owns these processes and only ever signals a pid it can prove is still the one it started.
 
 use std::path::{Path, PathBuf};
@@ -13,7 +13,9 @@ use crate::output::JigError;
 
 /// argv arrives as positional parameters and the exit file through the environment, so nothing
 /// the task says is ever parsed by a shell.
-pub const WRAP: &str = r#""$@"; echo $? > "$JIG_EXIT_FILE""#;
+pub fn wrap() -> String {
+    format!(r#""$@"; echo $? > "${}""#, exit_env())
+}
 
 fn exit_env() -> String {
     format!("{}EXIT_FILE", brand::ENV_PREFIX)
@@ -30,9 +32,9 @@ pub fn tmux_available() -> bool {
     on_path("tmux")
 }
 
-/// `sh -c WRAP sh <argv…>`.
+/// `sh -c <wrap()> sh <argv…>`.
 fn wrapped(argv: &[String]) -> Vec<String> {
-    let mut v: Vec<String> = ["sh", "-c", WRAP, "sh"].map(String::from).into();
+    let mut v: Vec<String> = ["sh", "-c", &wrap(), "sh"].map(String::from).into();
     v.extend(argv.iter().cloned());
     v
 }
@@ -119,7 +121,7 @@ pub fn start(
     if tmux_available() {
         tmux_in(Some(cwd), &tmux_new_args(session, &env, argv))?;
         let t = target(session);
-        // ponytail: output before pipe-pane attaches isn't logged; the session keeps it.
+        // Limit: output before pipe-pane attaches isn't logged; the session keeps it.
         let pipe = format!(
             "cat >> {}",
             shlex::try_quote(&log.to_string_lossy()).map_err(|e| anyhow!("{e}"))?
@@ -357,7 +359,7 @@ mod tests {
                 "PORT=4000",
                 "sh",
                 "-c",
-                WRAP,
+                &wrap(),
                 "sh",
                 "claude",
                 task
