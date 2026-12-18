@@ -19,7 +19,7 @@ pub struct Opts {
     #[arg(long, global = true)]
     provider: Option<String>,
     /// Environment to target (passed to the provider as `env`)
-    #[arg(long, global = true)]
+    #[arg(long, global = true, value_parser = no_dash)]
     env: Option<String>,
     /// Deploy to production
     #[arg(long, global = true, conflicts_with = "env")]
@@ -37,9 +37,13 @@ pub struct Opts {
 #[derive(Subcommand)]
 pub enum Action {
     /// Show a deployment's state (ready, building, error or unknown)
-    Status { target: Option<String> },
+    Status {
+        #[arg(value_parser = no_dash)]
+        target: Option<String>,
+    },
     /// Poll until a deployment is ready (exit 0), failed (1) or the timeout passes (1)
     Wait {
+        #[arg(value_parser = no_dash)]
         target: Option<String>,
         /// Give up after this long (500ms, 10s, 10m, 1h)
         #[arg(long, default_value = "10m", value_parser = parse_duration)]
@@ -49,9 +53,24 @@ pub enum Action {
         interval: Duration,
     },
     /// Show logs, optionally for one deployment
-    Logs { target: Option<String> },
+    Logs {
+        #[arg(value_parser = no_dash)]
+        target: Option<String>,
+    },
     /// Roll back, optionally to one deployment
-    Rollback { target: Option<String> },
+    Rollback {
+        #[arg(value_parser = no_dash)]
+        target: Option<String>,
+    },
+}
+
+/// Targets and environments become CLI arguments, so they can't look like flags.
+fn no_dash(s: &str) -> Result<String, String> {
+    if s.starts_with('-') {
+        Err(format!("`{s}` looks like a flag, not a name"))
+    } else {
+        Ok(s.to_string())
+    }
 }
 
 pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
@@ -81,7 +100,7 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
             )?
         }
     };
-    let (provider, _) = providers::resolve(&cfg, &project, ctx, Kind::Deploy, &name)?;
+    let (provider, origin) = providers::resolve(&cfg, &project, ctx, Kind::Deploy, &name)?;
 
     let mut params = json!({ "args": o.args });
     if let Some(env) = &o.env {
@@ -101,15 +120,27 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
             }
         } else if o.env.is_some() && has("deploy_env") {
             op = "deploy_env";
+        } else if o.env.is_some()
+            && provider
+                .as_template()
+                .is_some_and(|t| !t.references("deploy", "env"))
+        {
+            bail!(
+                JigError::new(
+                    "env_unsupported",
+                    format!("deploy provider `{name}` has no way to use --env"),
+                )
+                .with_hint(
+                    "drop --env, or give the provider a `deploy_env` op or an `{{env}}` placeholder"
+                )
+            );
         }
     }
-    let call = |op: &str| -> Result<(Value, Vec<Value>)> {
-        let req = Request::new(
-            Kind::Deploy,
-            op,
-            params.clone(),
-            Context::new(ctx, &project, o.dry_run),
-        );
+    let builtin_origin = matches!(origin, providers::Origin::Builtin);
+    let call = |op: &str, deadline: Option<Instant>| -> Result<(Value, Vec<Value>)> {
+        let mut context = Context::new(ctx, &project, o.dry_run);
+        context.deadline = deadline;
+        let req = Request::new(Kind::Deploy, op, params.clone(), context);
         let called = provider.call(&req);
         let events = provider.take_events();
         let result = called?;
@@ -129,9 +160,9 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         }),
     ) = (o.dry_run, &o.action)
     {
-        return wait(ctx, &name, call, *timeout, *interval);
+        return wait(ctx, &name, builtin_origin, call, *timeout, *interval);
     }
-    let (result, events) = call(op)?;
+    let (result, events) = call(op, None)?;
 
     if o.dry_run {
         let argv = result.get("argv").cloned();
@@ -148,7 +179,7 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
     }
 
     if op == "status" {
-        let (state, raw) = state_of(&name, &result);
+        let (state, raw) = state_of(&name, builtin_origin, &result);
         let doc = json!({ "provider": name, "state": state, "raw": raw });
         return emit(ctx, &doc, || {
             match result.get("stdout").and_then(Value::as_str) {
@@ -190,11 +221,11 @@ fn check_exit(name: &str, op: &str, result: &Value) -> Result<()> {
 /// The normalised state and the raw output (parsed JSON when it is JSON) of a `status` result.
 /// Exec providers answer `state` themselves; built-ins are mapped from their CLI's output;
 /// anything else is `unknown`.
-fn state_of(name: &str, result: &Value) -> (&'static str, Value) {
+fn state_of(name: &str, builtin_origin: bool, result: &Value) -> (&'static str, Value) {
     let norm = |s: &str| match s.to_ascii_lowercase().as_str() {
         "ready" => "ready",
         "building" => "building",
-        "error" => "error",
+        "error" | "failed" | "canceled" | "cancelled" => "error",
         _ => "unknown",
     };
     let Some(out) = result.get("stdout").and_then(Value::as_str) else {
@@ -205,7 +236,7 @@ fn state_of(name: &str, result: &Value) -> (&'static str, Value) {
         return (state, result.clone());
     };
     let parsed = serde_json::from_str::<Value>(out);
-    let state = if matches!(name, "vercel" | "netlify" | "fly") {
+    let state = if builtin_origin {
         builtin::state(name, out)
     } else {
         parsed
@@ -217,18 +248,37 @@ fn state_of(name: &str, result: &Value) -> (&'static str, Value) {
     (state, parsed.unwrap_or_else(|_| json!(out)))
 }
 
-/// Poll `status` until ready, failed or out of time. Progress goes to stderr.
+/// Poll `status` until ready, failed or out of time. Progress goes to stderr. A failed poll
+/// counts as `unknown`; three in a row, or a program that can't be started, abort the wait.
 fn wait(
     ctx: &Ctx,
     name: &str,
-    call: impl Fn(&str) -> Result<(Value, Vec<Value>)>,
+    builtin_origin: bool,
+    call: impl Fn(&str, Option<Instant>) -> Result<(Value, Vec<Value>)>,
     timeout: Duration,
     interval: Duration,
 ) -> Result<()> {
     let start = Instant::now();
+    let deadline = start + timeout;
+    let mut failures = 0;
     loop {
-        let (result, _) = call("status")?;
-        let (state, _) = state_of(name, &result);
+        let state = match call("status", Some(deadline)) {
+            Ok((result, _)) => {
+                failures = 0;
+                state_of(name, builtin_origin, &result).0
+            }
+            Err(e) => {
+                failures += 1;
+                let not_found = e
+                    .downcast_ref::<JigError>()
+                    .is_some_and(|j| j.code == "program_not_found");
+                if not_found || failures >= 3 {
+                    bail!(JigError::new("provider_failed", format!("{e:#}")));
+                }
+                eprintln!("warning: status poll failed ({failures}/3): {e:#}");
+                "unknown"
+            }
+        };
         let elapsed = start.elapsed();
         eprintln!("{name}: {state} ({}s)", elapsed.as_secs());
         match state {

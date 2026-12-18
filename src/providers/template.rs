@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -223,6 +224,15 @@ fn body(t: &toml::Table) -> Option<Body<'_>> {
 }
 
 impl Template {
+    /// Whether `op`'s definition mentions param `var` (as `{{var}}`, `{{var?}}` or `$JIG_VAR_<VAR>`).
+    pub fn references(&self, op: &str, var: &str) -> bool {
+        let text = self.ops.get(op).map(|v| v.to_string()).unwrap_or_default();
+        let text = text.replace(' ', "");
+        text.contains(&format!("{{{{{var}}}}}"))
+            || text.contains(&format!("{{{{{var}?}}}}"))
+            || text.contains(&env_name(var))
+    }
+
     fn captures(&self, op: &str) -> bool {
         self.ops
             .get(op)
@@ -304,10 +314,14 @@ impl Template {
             cmd.stdout(Stdio::piped());
         }
         let spawn_err = |e: std::io::Error| match e.kind() {
-            ErrorKind::NotFound => anyhow!(
-                "`{prog}` not found (used by {}), install it and make sure it is on your PATH",
-                self.what(&req.op)
-            ),
+            ErrorKind::NotFound => JigError::new(
+                "program_not_found",
+                format!(
+                    "`{prog}` not found (used by {}), install it and make sure it is on your PATH",
+                    self.what(&req.op)
+                ),
+            )
+            .into(),
             _ => anyhow::Error::new(e).context(format!("failed to run `{prog}`")),
         };
         if !capture {
@@ -315,23 +329,40 @@ impl Template {
             return Ok(json!({ "exit_code": status.code() }));
         }
         let mut child = cmd.spawn().map_err(spawn_err)?;
-        let mut out = Vec::new();
-        let read = child
-            .stdout
-            .take()
-            .expect("piped")
-            .take(MAX_CAPTURE + 1)
-            .read_to_end(&mut out);
-        if read.is_err() || out.len() as u64 > MAX_CAPTURE {
-            let _ = child.kill();
-            let _ = child.wait();
-            read?;
-            bail!(
-                "{} wrote more than {} MiB to stdout",
-                self.what(&req.op),
-                MAX_CAPTURE / 1024 / 1024
-            );
-        }
+        // Read on a thread so a hung child can't outlive the deadline.
+        let mut pipe = child.stdout.take().expect("piped").take(MAX_CAPTURE + 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let r = pipe.read_to_end(&mut out).map(|_| out);
+            let _ = tx.send(r);
+        });
+        let got = match req.context.deadline {
+            None => rx.recv().ok(),
+            Some(d) => rx
+                .recv_timeout(d.saturating_duration_since(Instant::now()))
+                .ok(),
+        };
+        let out = match got {
+            Some(Ok(out)) if out.len() as u64 <= MAX_CAPTURE => out,
+            other => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return match other {
+                    Some(Err(e)) => Err(e.into()),
+                    Some(Ok(_)) => Err(anyhow!(
+                        "{} wrote more than {} MiB to stdout",
+                        self.what(&req.op),
+                        MAX_CAPTURE / 1024 / 1024
+                    )),
+                    None => Err(JigError::new(
+                        "provider_timeout",
+                        format!("{} did not finish in time", self.what(&req.op)),
+                    )
+                    .into()),
+                };
+            }
+        };
         let status = child.wait()?;
         Ok(json!({
             "exit_code": status.code(),
@@ -439,6 +470,7 @@ mod tests {
                 json: false,
                 dry_run: true,
                 jig_version: "0".into(),
+                deadline: None,
             },
         )
     }

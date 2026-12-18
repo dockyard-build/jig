@@ -64,6 +64,9 @@ pub struct Context {
     pub json: bool,
     pub dry_run: bool,
     pub jig_version: String,
+    /// When a captured op must be done by (not sent to providers).
+    #[serde(skip)]
+    pub deadline: Option<std::time::Instant>,
 }
 
 impl Context {
@@ -74,6 +77,7 @@ impl Context {
             json: ctx.json,
             dry_run,
             jig_version: env!("CARGO_PKG_VERSION").into(),
+            deadline: None,
         }
     }
 }

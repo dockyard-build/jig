@@ -162,6 +162,8 @@ fn log(bin: &Path, name: &str) -> String {
 #[cfg(unix)]
 fn write_exec(p: &Path, body: String) {
     use std::os::unix::fs::PermissionsExt;
+    // `sh` ops (vercel status) look `sh` up on the restricted PATH.
+    let _ = std::os::unix::fs::symlink("/bin/sh", p.parent().unwrap().join("sh"));
     std::fs::write(p, body).unwrap();
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -287,6 +289,16 @@ fn status_maps_vercel_fly_and_netlify_output() {
             "fly",
             r#"{"Machines":[{"state":"started"},{"state":"stopped"}]}"#,
             "unknown",
+        ),
+        (
+            "fly",
+            r#"{"Machines":[{"state":"started"},{"state":"failed"}]}"#,
+            "error",
+        ),
+        (
+            "fly",
+            r#"{"Machines":[{"state":"started"},{"state":"starting"}]}"#,
+            "building",
         ),
         ("netlify", r#"{"siteData":{"site-name":"s"}}"#, "ready"),
         ("netlify", "not json", "unknown"),
@@ -436,4 +448,155 @@ fn custom_capture_template_is_not_streamed() {
     let v: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["state"], "ready");
     assert_eq!(v["raw"]["state"], "ready");
+}
+
+#[cfg(unix)]
+fn fake_raw(bin: &Path, name: &str, body: &str) {
+    write_exec(&bin.join(name), format!("#!/bin/sh\n{body}\n"));
+}
+
+#[cfg(unix)]
+fn wait_json(d: &Path, prov: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
+    jig(d, d, d)
+        .args(["--json", "deploy", "--provider", prov, "wait", "dpl_1"])
+        .args(extra)
+        .assert()
+}
+
+#[test]
+fn env_without_a_way_to_use_it_fails() {
+    let d = tempfile::tempdir().unwrap();
+    let out = jig(d.path(), d.path(), d.path())
+        .args(["--json", "deploy", "--provider", "fly", "--env", "staging"])
+        .assert()
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["error"]["code"], "env_unsupported");
+    assert!(v["error"]["hint"].is_string());
+}
+
+#[test]
+fn flag_like_env_is_a_usage_error() {
+    let d = tempfile::tempdir().unwrap();
+    jig(d.path(), d.path(), d.path())
+        .args(["deploy", "--provider", "vercel", "--env=--evil"])
+        .assert()
+        .code(2);
+}
+
+#[cfg(unix)]
+#[test]
+fn vercel_status_reads_stderr() {
+    let d = tempfile::tempdir().unwrap();
+    fake_raw(d.path(), "vercel", "echo '  status  ● Ready' >&2");
+    let out = jig(d.path(), d.path(), d.path())
+        .args([
+            "--json",
+            "deploy",
+            "--provider",
+            "vercel",
+            "status",
+            "dpl_1",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["state"], "ready");
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_survives_transient_poll_failures() {
+    let d = tempfile::tempdir().unwrap();
+    fake_raw(
+        d.path(),
+        "vercel",
+        "n=0; [ -f \"$0.n\" ] && read -r n < \"$0.n\"\nprintf '%s\\n' $((n + 1)) > \"$0.n\"\n[ \"$n\" -lt 2 ] && exit 1\necho '● Ready'",
+    );
+    wait_json(d.path(), "vercel", &["--interval", "1ms"])
+        .success()
+        .stderr(predicate::str::contains("status poll failed (2/3)"));
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_aborts_after_three_failed_polls() {
+    let d = tempfile::tempdir().unwrap();
+    fake_raw(d.path(), "vercel", "exit 1");
+    let out = wait_json(d.path(), "vercel", &["--interval", "1ms"])
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["error"]["code"], "provider_failed");
+}
+
+#[test]
+fn wait_aborts_at_once_when_the_cli_is_missing() {
+    let d = tempfile::tempdir().unwrap();
+    let out = jig(d.path(), d.path(), d.path())
+        .args([
+            "--json",
+            "deploy",
+            "--provider",
+            "fly",
+            "wait",
+            "--interval",
+            "1ms",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("(1/3)").not())
+        .get_output()
+        .stdout
+        .clone();
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["error"]["code"], "provider_failed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hung_status_call_cannot_outlast_the_timeout() {
+    let d = tempfile::tempdir().unwrap();
+    fake_raw(d.path(), "fly", "/bin/sleep 5");
+    let t = std::time::Instant::now();
+    let out = jig(d.path(), d.path(), d.path())
+        .args([
+            "--json",
+            "deploy",
+            "--provider",
+            "fly",
+            "wait",
+            "--interval",
+            "5ms",
+            "--timeout",
+            "300ms",
+        ])
+        .assert()
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    assert!(t.elapsed() < std::time::Duration::from_secs(4));
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["error"]["code"], "timeout");
+}
+
+#[cfg(unix)]
+#[test]
+fn captured_stdout_over_16_mib_fails() {
+    let d = tempfile::tempdir().unwrap();
+    fake_raw(d.path(), "fly", "/usr/bin/head -c 20000000 /dev/zero");
+    jig(d.path(), d.path(), d.path())
+        .args(["deploy", "--provider", "fly", "status"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("more than 16 MiB"));
 }

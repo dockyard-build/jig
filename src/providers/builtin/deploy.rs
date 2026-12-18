@@ -20,7 +20,7 @@ pub fn all() -> Vec<Box<dyn Provider>> {
 deploy = ["vercel", "deploy", "{{args}}"]
 deploy_prod = ["vercel", "deploy", "{{args}}", "--prod"]
 deploy_env = ["vercel", "deploy", "{{args}}", "--target", "{{env}}"]
-status = { argv = ["vercel", "inspect", "{{target}}"], capture = true }
+status = { sh = 'vercel inspect "${JIG_VAR_TARGET:?a target is required}" 2>&1', capture = true }
 logs = ["vercel", "logs", "{{target}}"]
 rollback = ["vercel", "rollback", "{{target}}"]
 "#,

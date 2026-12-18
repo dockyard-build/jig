@@ -61,7 +61,14 @@ logs = { sh = 'fly logs --app "$JIG_VAR_APP" "$@" | tail -n 100' }
   a larger string, and `{{args?}}` is an error.
 - `{ argv = [...], capture = true }` (or `{ sh = "…", capture = true }`) captures stdout (at most
   16 MiB) instead of printing it, and returns `{"exit_code", "stdout"}`. `jig deploy status`
-  reads a template's `state` from JSON stdout (`ready`, `building`, `error`, else `unknown`).
+  reads a template's `state` from JSON stdout.
+- `jig deploy wait` polls the provider's `status` op (it never calls a `wait` op). A `state` of
+  `ready` ends the wait with success; `error` (also `failed`, `canceled`, `cancelled`) fails it
+  with code `deploy_failed`; `building` and anything else count as still in progress
+  (`unknown`) until `--timeout` (code `timeout`). A failed poll counts as `unknown`; three in a
+  row, or a program that can't be started, fail with `provider_failed`.
+- `jig deploy --env <name>` needs a `deploy_env` op or an `{{env}}` reference in `deploy`
+  (template providers), else it fails with `env_unsupported`. Exec providers get `params.env`.
 - `sh` templates get every value as `$JIG_VAR_<NAME>` (upper-cased, non-alphanumerics become
   `_`) and the extra arguments as `"$@"`. Nothing in an `sh` script is substituted.
 - The command runs in the project root with stdin, stdout and stderr inherited (stdout goes
