@@ -80,7 +80,7 @@ pub enum Commands {
         path: PathBuf,
     },
 
-    /// Remove build artifacts and caches from the current project
+    /// Remove untracked build artifacts and caches from the project root (git repos only)
     Clean {
         /// Only list what would be removed
         #[arg(long)]

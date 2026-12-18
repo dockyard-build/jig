@@ -1,62 +1,82 @@
 use std::fs;
-use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+use serde_json::json;
 
-use crate::output::Ctx;
-use crate::util::human_bytes;
+use crate::output::{Ctx, JigError, cancelled, confirm, emit};
+use crate::paths;
+use crate::util::{git, human_bytes};
 
-/// Artifact directories looked for at the top level of the current directory.
-const ARTIFACT_DIRS: &[&str] = &[
-    "node_modules",
-    "target",
-    ".next",
-    "dist",
-    "build",
-    ".turbo",
-    ".svelte-kit",
-    ".parcel-cache",
-    "coverage",
+/// Artifact directories looked for at the top level of the project, each with the file that must
+/// sit beside it for the directory to count as that tool's output.
+const ARTIFACT_DIRS: &[(&str, &str)] = &[
+    ("node_modules", "package.json"),
+    ("target", "Cargo.toml"),
+    (".next", "package.json"),
+    ("dist", "package.json"),
+    ("build", "package.json"),
+    (".turbo", "package.json"),
+    (".svelte-kit", "package.json"),
+    (".parcel-cache", "package.json"),
+    ("coverage", "package.json"),
 ];
 /// Directories never descended into when hunting for .DS_Store files.
 const SKIP_DIRS: &[&str] = &["node_modules", ".git"];
 
 pub fn run(ctx: &Ctx, dry_run: bool) -> Result<()> {
-    let found = find(Path::new("."))?;
-    if found.is_empty() {
-        eprintln!("Nothing to clean");
-        return Ok(());
+    let project = paths::project(&std::env::current_dir()?)?;
+    if project.git_root.is_none() {
+        return Err(
+            JigError::new("not_a_repo", "`clean` only runs inside a git repository")
+                .with_hint("cd into a project first")
+                .into(),
+        );
     }
+    let root = project.root;
+    let mut found = find(&root)?;
+    // Anything git tracks is source, not output.
+    let tracked = tracked(&root, &found)?;
+    found.retain(|(p, _)| !tracked.iter().any(|t| t.starts_with(p)));
+    let total: u64 = found.iter().map(|(_, s)| s).sum();
+    let listing = || -> String {
+        found
+            .iter()
+            .map(|(p, s)| format!("{:>10}  {}\n", human_bytes(*s as f64), p.display()))
+            .collect()
+    };
+    let items: Vec<_> = found
+        .iter()
+        .map(|(p, s)| json!({ "path": p, "bytes": s }))
+        .collect();
 
-    let mut total = 0;
-    for (path, size) in &found {
-        total += size;
-        println!("{:>10}  {}", human_bytes(*size as f64), path.display());
-    }
-    eprintln!(
-        "{} item(s), {} total",
-        found.len(),
-        human_bytes(total as f64)
-    );
     if dry_run {
-        return Ok(());
+        return emit(
+            ctx,
+            &json!({ "dry_run": true, "would_remove": items, "bytes": total }),
+            || {
+                if found.is_empty() {
+                    return "Nothing to clean\n".into();
+                }
+                format!("{}would free {}\n", listing(), human_bytes(total as f64))
+            },
+        );
     }
-
-    if !ctx.yes {
-        if !std::io::stdin().is_terminal() {
-            bail!("refusing to delete without confirmation; pass --yes");
-        }
-        eprint!("Remove these? [y/N] ");
-        std::io::stderr().flush()?;
-        let mut answer = String::new();
-        std::io::stdin().lock().read_line(&mut answer)?;
-        if !matches!(answer.trim(), "y" | "Y" | "yes") {
-            eprintln!("Aborted");
-            return Ok(());
-        }
+    if found.is_empty() {
+        return emit(ctx, &json!({ "removed": [], "freed_bytes": 0 }), || {
+            "Nothing to clean\n".into()
+        });
     }
-
+    if ctx.interactive && !ctx.yes {
+        eprint!("{}", listing());
+    }
+    if !confirm(
+        ctx,
+        &format!("Remove these ({})", human_bytes(total as f64)),
+    )? {
+        return Err(cancelled());
+    }
+    let mut removed = vec![];
     for (path, _) in &found {
         // Only real dirs/files are collected (never symlinks); remove_dir_all doesn't follow links inside.
         let res = if path.is_dir() {
@@ -65,18 +85,42 @@ pub fn run(ctx: &Ctx, dry_run: bool) -> Result<()> {
             fs::remove_file(path)
         };
         res.with_context(|| format!("removing {}", path.display()))?;
+        removed.push(path.clone());
     }
-    eprintln!("Removed {}", human_bytes(total as f64));
-    Ok(())
+    emit(
+        ctx,
+        &json!({ "removed": removed, "freed_bytes": total }),
+        || format!("Removed {}\n", human_bytes(total as f64)),
+    )
 }
 
-/// Top-level artifact dirs plus .DS_Store files anywhere below `root`, with sizes.
+/// The tracked files at or under any of `found`.
+fn tracked(root: &Path, found: &[(PathBuf, u64)]) -> Result<Vec<PathBuf>> {
+    if found.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut args = vec!["ls-files", "--full-name", "--"];
+    let rels: Vec<String> = found
+        .iter()
+        .filter_map(|(p, _)| p.strip_prefix(root).ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    args.extend(rels.iter().map(String::as_str));
+    let top = git(&["rev-parse", "--show-toplevel"], root)?;
+    Ok(git(&args, root)?
+        .lines()
+        .map(|l| Path::new(&top).join(l))
+        .map(|p| p.canonicalize().unwrap_or(p))
+        .collect())
+}
+
+/// Plausible top-level artifact dirs plus .DS_Store files anywhere below `root`, with sizes.
 fn find(root: &Path) -> Result<Vec<(PathBuf, u64)>> {
     let mut found = Vec::new();
-    for name in ARTIFACT_DIRS {
+    for (name, sibling) in ARTIFACT_DIRS {
         let path = root.join(name);
         // symlink_metadata: a symlinked node_modules is skipped, not followed.
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) && root.join(sibling).is_file() {
             found.push((path.clone(), dir_size(&path)));
         }
     }
@@ -91,7 +135,7 @@ fn find_ds_store(dir: &Path, top: bool, found: &mut Vec<(PathBuf, u64)>) -> Resu
         let name = entry.file_name();
         let path = entry.path();
         if ty.is_dir() {
-            let is_artifact = top && ARTIFACT_DIRS.iter().any(|a| name == *a);
+            let is_artifact = top && ARTIFACT_DIRS.iter().any(|(a, _)| name == *a);
             if !is_artifact && !SKIP_DIRS.iter().any(|s| name == *s) {
                 find_ds_store(&path, false, found)?;
             }
@@ -133,6 +177,8 @@ mod tests {
         fs::write(root.join("dist/.DS_Store"), "x").unwrap();
         fs::write(root.join("src/.DS_Store"), "xx").unwrap();
         fs::write(root.join("src/main.rs"), "").unwrap();
+        fs::write(root.join("package.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("target")).unwrap(); // no Cargo.toml: not Rust output
 
         let found = find(&root).unwrap();
         let names: Vec<_> = found

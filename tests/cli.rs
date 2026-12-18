@@ -59,3 +59,87 @@ fn binary_is_jig() {
         .unwrap();
     assert!(String::from_utf8(out.stdout).unwrap().starts_with("jig "));
 }
+
+fn git_in(dir: &std::path::Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(["-c", "init.defaultBranch=main"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+fn json_of(out: &std::process::Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout).expect("exactly one JSON document")
+}
+
+#[test]
+fn clean_refuses_outside_a_repo_and_spares_tracked_and_implausible_dirs() {
+    let d = tempfile::tempdir().unwrap();
+    let plain = d.path().join("plain");
+    std::fs::create_dir_all(plain.join("build")).unwrap();
+    std::fs::write(plain.join("package.json"), "{}").unwrap();
+    let clean = |cwd: &std::path::Path, args: &[&str]| {
+        jig()
+            .current_dir(cwd)
+            .env("JIG_CONFIG", d.path().join("c.toml"))
+            .env("JIG_STATE_DIR", d.path().join("state"))
+            .args(["--json", "clean"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = clean(&plain, &["--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out)["error"]["code"], "not_a_repo");
+    assert!(plain.join("build").exists());
+
+    let repo = d.path().join("repo");
+    for p in ["dist", "build", "node_modules/x", "target", "src"] {
+        std::fs::create_dir_all(repo.join(p)).unwrap();
+    }
+    std::fs::write(repo.join("package.json"), "{}").unwrap();
+    std::fs::write(repo.join("dist/keep.js"), "tracked").unwrap();
+    std::fs::write(repo.join("build/out.js"), "1").unwrap();
+    git_in(&repo, &["init", "-q"]);
+    git_in(&repo, &["add", "package.json", "dist"]);
+    git_in(&repo, &["commit", "-qm", "init"]);
+
+    let out = clean(&repo.join("src"), &["--dry-run"]);
+    assert!(out.status.success());
+    let v = json_of(&out);
+    let paths: Vec<String> = v["would_remove"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            i["path"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    // dist is tracked, target has no Cargo.toml beside it.
+    assert_eq!(paths, ["node_modules", "build"]);
+
+    let out = clean(&repo, &[]);
+    assert_eq!(json_of(&out)["error"]["code"], "confirmation_required");
+    let out = clean(&repo, &["--yes"]);
+    assert!(out.status.success());
+    let v = json_of(&out);
+    assert_eq!(v["removed"].as_array().unwrap().len(), 2);
+    assert_eq!(v["freed_bytes"], 1);
+    assert!(!repo.join("build").exists() && repo.join("dist/keep.js").exists());
+    assert!(repo.join("target").exists());
+}
