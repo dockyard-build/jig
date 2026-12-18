@@ -111,6 +111,11 @@ fn the_refresh_child_does_not_hold_the_parent_up() {
         let _held: Vec<_> = l.incoming().collect();
     });
     let dir = tempfile::tempdir().unwrap();
+    // Warm-up: the first exec of a fresh binary can be slow here, which isn't what is measured.
+    jig(dir.path(), &url)
+        .env("JIG_NO_UPDATE_CHECK", "1")
+        .assert()
+        .success();
     let t = std::time::Instant::now();
     jig(dir.path(), &url).assert().success();
     assert!(
