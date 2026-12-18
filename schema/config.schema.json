@@ -11,6 +11,14 @@
         "block_size": { "type": "integer", "minimum": 1, "description": "Ports per worktree block (default 10)." }
       }
     },
+    "sys": {
+      "type": "object",
+      "properties": {
+        "scan_roots": { "type": "array", "items": { "type": "string" }, "description": "Directories `jig sys` scans for stale node_modules, target and .next (default [\"~\"]). Global file only: it chooses where `jig sys clean` deletes things." },
+        "scan_depth": { "type": "integer", "minimum": 1, "description": "How deep to scan below each root (default 6)." },
+        "stale_days": { "type": "integer", "minimum": 0, "description": "Only list dirs untouched for this many days (default 30). Global file only." }
+      }
+    },
     "editor": {
       "type": "string",
       "description": "Command used by `jig open` and `jig config edit`. Global file only."

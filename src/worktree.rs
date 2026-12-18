@@ -418,6 +418,24 @@ fn registry(project: &Project) -> Result<BTreeMap<String, WorktreeRecord>> {
     Ok(r.remove(&project.trust_key()).unwrap_or_default())
 }
 
+/// Every registered worktree of every project: (trust key, name, path).
+pub fn all_entries() -> Result<Vec<(String, String, PathBuf)>> {
+    let r: Registry = state::read(STORE)?;
+    Ok(r.into_iter()
+        .flat_map(|(k, m)| m.into_iter().map(move |(n, w)| (k.clone(), n, w.path)))
+        .collect())
+}
+
+/// Drop one registry entry (`sys clean`); the directory is not touched.
+pub fn forget(trust_key: &str, name: &str) -> Result<()> {
+    state::update(STORE, |m: &mut Registry| {
+        if let Some(r) = m.get_mut(trust_key) {
+            r.remove(name);
+        }
+        Ok(())
+    })
+}
+
 pub fn list(project: &Project) -> Result<Vec<WorktreeInfo>> {
     let root = main_root(project);
     let reg = registry(project)?;

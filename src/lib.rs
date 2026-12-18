@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod brand;
 pub mod cli;
+pub mod clutter;
 pub mod commands;
 pub mod config;
 pub mod detect;

@@ -9,7 +9,7 @@ use clap_complete::{Shell, generate};
 
 use crate::commands::{
     agent, branch, clean, clone, config, deploy, doctor, gh, install, open, perf, plugin, ports,
-    provider, save, shell, start, status, sync, trust, wt,
+    provider, save, shell, start, status, sync, sys, trust, wt,
 };
 
 #[derive(Parser)]
@@ -130,6 +130,9 @@ pub enum Commands {
     /// Install a tool (node, rust, go, python, pnpm, yarn, git, gh, tmux) with mise, brew, rustup or corepack
     Install(install::Opts),
 
+    /// Show disk, memory, CPU, top processes and stale dev clutter; `sys clean` frees it
+    Sys(sys::Opts),
+
     /// Show the branch, how far it is from upstream, and changes grouped by area
     Status,
 
@@ -223,6 +226,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         }
         Commands::Plugin { action } => plugin::run(ctx, action),
         Commands::Install(o) => install::run(ctx, o),
+        Commands::Sys(o) => sys::run(ctx, o),
         Commands::Status => status::run(ctx),
         Commands::Save(o) => save::run(ctx, o),
         Commands::Sync(o) => sync::sync(ctx, o),

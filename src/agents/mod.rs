@@ -153,6 +153,24 @@ pub fn remove(project: &Project, name: &str) -> Result<()> {
     })
 }
 
+/// Every agent of every project: (trust key, name, record).
+pub fn all_entries() -> Result<Vec<(String, String, Record)>> {
+    let r: Registry = state::read(STORE)?;
+    Ok(r.into_iter()
+        .flat_map(|(k, m)| m.into_iter().map(move |(n, a)| (k.clone(), n, a)))
+        .collect())
+}
+
+/// Drop one agent's state entry (`sys clean`); nothing is signalled.
+pub fn forget(trust_key: &str, name: &str) -> Result<()> {
+    state::update(STORE, |m: &mut Registry| {
+        if let Some(r) = m.get_mut(trust_key) {
+            r.remove(name);
+        }
+        Ok(())
+    })
+}
+
 /// The agent whose worktree is `path`, if any (for `wt ls`).
 pub fn by_worktree<'a>(
     agents: &'a BTreeMap<String, Record>,

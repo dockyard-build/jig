@@ -148,7 +148,11 @@ pub fn blocks(project: &Project) -> Result<Vec<(String, Block)>> {
 }
 
 pub fn release(project: &Project, worktree: &str) -> Result<()> {
-    let key = project.trust_key();
+    release_key(&project.trust_key(), worktree)
+}
+
+/// `release` for a registry entry known only by its trust key (`sys clean`).
+pub fn release_key(key: &str, worktree: &str) -> Result<()> {
     state::update(STORE, |v: &mut Vec<Entry>| {
         v.retain(|e| !(e.trust_key == key && e.worktree == worktree));
         Ok(())
