@@ -31,7 +31,7 @@ Layers, highest first: environment, project `jig.toml`, global config.
 | `guard.disk_critical_gb` | integer | `10` | global only | Under this, the guard removes safe build output (oldest first), then safe worktrees (largest first), then runs `pnpm store prune`, until `guard.disk_target_gb` is free. Never `review` or `keep` items. |
 | `guard.disk_target_gb` | integer | `30` | global only | Free GB at which the guard stops removing. |
 | `guard.cpu_percent` | integer | `90` | global only | CPU percent (of one core) at which a dev process counts as busy. |
-| `guard.cpu_minutes` | integer | `15` | global only | A dev process busy this long, orphaned or in an agent worktree, is stopped. |
+| `guard.cpu_minutes` | integer | `15` | global only | A dev process busy this long, orphaned or in a linked worktree, is stopped. |
 | `guard.idle_hours` | integer | `24` | global only | An orphaned dev process, or one in a merged clean worktree, with no CPU use this long is stopped. |
 | `guard.mode` | `auto` or `notify` | `auto` | global only | `notify` makes the guard only notify and log what it would remove or stop. |
 | `git.merge_method` | `squash`, `merge` or `rebase` | `squash` | any | How `jig agent merge` merges a pull request. |

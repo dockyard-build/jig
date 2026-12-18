@@ -41,24 +41,17 @@ fn every_schema_key_is_documented() {
 
 #[test]
 fn guard_doc_covers_every_guard_key_and_is_linked() {
+    let schema: Value = serde_json::from_str(include_str!("../schema/config.schema.json")).unwrap();
     let guard = include_str!("../docs/guard.md");
-    let readme = include_str!("../README.md");
-    for k in [
-        "sample_secs",
-        "scan_mins",
-        "idle_scan_mins",
-        "disk_warn_gb",
-        "disk_critical_gb",
-        "disk_target_gb",
-        "cpu_percent",
-        "cpu_minutes",
-        "idle_hours",
-        "mode",
-    ] {
+    let props = schema["properties"]["guard"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(props.len() >= 10, "guard schema keys: {:?}", props.keys());
+    for k in props.keys() {
         assert!(
             guard.contains(&format!("`guard.{k}`")),
-            "guard.md lacks {k}"
+            "guard.md lacks guard.{k}"
         );
     }
-    assert!(readme.contains("docs/guard.md"));
+    assert!(include_str!("../README.md").contains("docs/guard.md"));
 }

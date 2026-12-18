@@ -49,7 +49,7 @@ Every `guard.sample_secs` it reads free disk, memory pressure and dev processes.
 | `guard.disk_warn_gb` | 20 | Notify once per crossing. |
 | `guard.disk_critical_gb` | 10 | Remove `safe` items: build output oldest first, then worktrees largest first, then `pnpm store prune`. |
 | `guard.disk_target_gb` | 30 | Stop removing at this much free space. |
-| `guard.cpu_percent`, `guard.cpu_minutes` | 90, 15 | A dev process busy this long, orphaned or in an agent worktree, is stopped. |
+| `guard.cpu_percent`, `guard.cpu_minutes` | 90, 15 | A dev process busy this long, orphaned or in a linked worktree, is stopped. |
 | `guard.idle_hours` | 24 | An orphaned dev process, or one in a merged clean worktree, idle this long is stopped. |
 | `guard.sample_secs`, `guard.scan_mins`, `guard.idle_scan_mins` | 5, 10, 60 | Sampling and scan cadence. |
 | `guard.mode` | `auto` | `notify`: only notify and log what it would do. |
@@ -59,7 +59,7 @@ All `guard.*` keys are global only: a cloned repo cannot change them.
 ### What it may delete or stop, and what never
 
 - It deletes only what `jig reclaim` calls `safe`, with the same re-checks as `--apply`, under `sys.scan_roots`. Never a `review` or `keep` item, never a dirty or unpushed worktree, never source.
-- It stops only dev tooling (node, next, vite, turbo, cargo, bun and the like) owned by you, running in a checkout under `sys.scan_roots`. Never an editor or its language servers, a shell, a GUI app, a process whose parent it can't see, or an agent jig started (or anything below one). It sends SIGTERM, waits 10 seconds, then SIGKILL, re-checking the process is still the same one before each signal so a reused pid is never hit. Under critical memory pressure it may stop idle orphans, largest first.
+- It stops only dev tooling (node, next, vite, turbo, cargo, bun and the like) owned by you, running in a checkout under `sys.scan_roots`. Never an editor or its language servers, a shell, a GUI app, a process whose parent it can't see, or an agent jig started (or anything below one). It sends SIGTERM, waits 10 seconds, then SIGKILL, re-checking the process is still the same one before each signal so a reused pid is never hit. Only under critical memory pressure, it also stops an orphaned dev process (parent pid 1) whether or not it is idle, largest first, and at most one per tick (the next tick checks the pressure again); never a protected process.
 - Each action is a line in `guard.log` and a desktop notification. Only one guard runs at a time.
 
 ### Files
