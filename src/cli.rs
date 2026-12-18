@@ -9,7 +9,7 @@ use clap_complete::{Shell, generate};
 
 use crate::commands::{
     agent, branch, clean, clone, config, deploy, doctor, gh, install, open, perf, plugin, ports,
-    provider, save, shell, start, status, sync, sys, trust, wt,
+    provider, save, shell, start, status, sync, sys, tasks, trust, wt,
 };
 
 #[derive(Parser)]
@@ -133,6 +133,18 @@ pub enum Commands {
     /// Show disk, memory, CPU, top processes and stale dev clutter; `sys clean` frees it
     Sys(sys::Opts),
 
+    /// Run the project's dev command with this worktree's ports (`run`, else `dev`/`start`, cargo, go, make)
+    Run(tasks::Opts),
+
+    /// Run every check (typecheck, lint, tests), continue past failures, and summarise
+    Check(tasks::CheckOpts),
+
+    /// Build the project
+    Build(tasks::Opts),
+
+    /// Run the project's tests
+    Test(tasks::Opts),
+
     /// Show the branch, how far it is from upstream, and changes grouped by area
     Status,
 
@@ -212,6 +224,10 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Commands::Provider { action } => provider::run(&ctx, action),
         Commands::Doctor(o) => doctor::run(&ctx, o),
         Commands::Ci { target } => gh::ci(&ctx, target),
+        Commands::Run(o) => tasks::run_dev(&ctx, o),
+        Commands::Check(o) => tasks::run_check(&ctx, o),
+        Commands::Build(o) => tasks::run_build_test(&ctx, tasks::Task::Build, o),
+        Commands::Test(o) => tasks::run_build_test(&ctx, tasks::Task::Test, o),
         command => run_builtin(&ctx, command).map(|()| ExitCode::SUCCESS),
     }
 }
@@ -221,6 +237,10 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::External(_)
         | Commands::Provider { .. }
         | Commands::Doctor(_)
+        | Commands::Run(_)
+        | Commands::Check(_)
+        | Commands::Build(_)
+        | Commands::Test(_)
         | Commands::Ci { .. } => {
             unreachable!("handled in run")
         }

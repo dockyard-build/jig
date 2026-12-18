@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::agents::launch;
 use crate::agents::status::{self, Status};
 use crate::agents::{self, Record, runtime};
-use crate::commands::gh;
+use crate::commands::{gh, tasks};
 use crate::config::Config;
 use crate::output::{Ctx, JigError, emit};
 use crate::paths::{self, Project};
@@ -510,13 +510,25 @@ fn review(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
         .into_iter()
         .map(|c| c.path)
         .collect();
-    let doc = json!({
+    let mut doc = json!({
         "name": name,
         "base": rec.from,
         "stat": stat,
         "files": files,
         "uncommitted": uncommitted,
     });
+    // The checks run in the agent's worktree; a project with none (or untrusted ones) only
+    // loses this section, not the review.
+    let check = || match paths::project(&rec.worktree).and_then(|p| tasks::check(ctx, &p, &[])) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            eprintln!("check skipped: {e:#}");
+            None
+        }
+    };
+    if ctx.json {
+        doc["check"] = json!(check());
+    }
     emit(ctx, &doc, || {
         let mut s = String::new();
         if stat.is_empty() {
@@ -528,7 +540,13 @@ fn review(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
             s += &format!("uncommitted: {}\n", uncommitted.join(", "));
         }
         s
-    })
+    })?;
+    if !ctx.json {
+        if let Some(r) = check() {
+            print!("{}", r.table());
+        }
+    }
+    Ok(())
 }
 
 fn merge(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {

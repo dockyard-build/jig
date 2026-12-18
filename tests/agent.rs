@@ -732,3 +732,36 @@ fn a_missing_worktree_dir_is_named() {
     );
     assert!(!fx.has_branch("agent/x"));
 }
+
+#[test]
+fn review_runs_check_in_the_agent_worktree() {
+    let fx = Fx::new(None);
+    script(
+        &fx.bin.join("cargo"),
+        &format!(
+            "echo \"$*|$(pwd)\" >> \"{}/cargo.log\"",
+            fx.tmp.path().display()
+        ),
+    );
+    fs::write(fx.repo.join("Cargo.toml"), "").unwrap();
+    git(&fx.repo, &["add", "."]);
+    git(&fx.repo, &["commit", "-qm", "cargo"]);
+    let v = fx.ok(&["agent", "new", "feat"]);
+    wait_for(&exit_file(&v));
+    let r = fx.ok(&["agent", "review", "feat"]);
+    assert_eq!(r["check"]["ok"], true);
+    assert_eq!(r["check"]["steps"].as_array().unwrap().len(), 2);
+    // (worktree setup also ran `cargo fetch`.)
+    let log: String = fs::read_to_string(fx.tmp.path().join("cargo.log"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("fetch"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let dir = fx.wt_dir("agent-feat").canonicalize().unwrap();
+    for l in log.lines() {
+        let pwd = l.split('|').nth(1).unwrap();
+        assert_eq!(Path::new(pwd).canonicalize().unwrap(), dir, "{log}");
+    }
+    assert_eq!(log.lines().count(), 2);
+}

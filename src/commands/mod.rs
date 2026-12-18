@@ -18,5 +18,6 @@ pub mod start;
 pub mod status;
 pub mod sync;
 pub mod sys;
+pub mod tasks;
 pub mod trust;
 pub mod wt;

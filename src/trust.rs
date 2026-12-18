@@ -153,14 +153,23 @@ pub fn require(ctx: &Ctx, project: &Project) -> Result<()> {
 }
 
 pub fn require_with(ctx: &Ctx, project: &Project, input: &mut impl BufRead) -> Result<()> {
-    let t = load_toml(project)?;
-    match status_of(project, &t)? {
+    require_table(ctx, project, &load_toml(project)?, input)
+}
+
+/// [`require_with`] for a table the caller already loaded.
+pub fn require_table(
+    ctx: &Ctx,
+    project: &Project,
+    t: &toml::Table,
+    input: &mut impl BufRead,
+) -> Result<()> {
+    match status_of(project, t)? {
         TrustStatus::NotNeeded | TrustStatus::Trusted => Ok(()),
         TrustStatus::Untrusted { commands } | TrustStatus::Changed { commands } => {
             if !ctx.interactive || !confirm(&commands, input)? {
                 return Err(untrusted_error());
             }
-            record(project, &t)
+            record(project, t)
         }
     }
 }
