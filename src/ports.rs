@@ -372,11 +372,13 @@ fn kill_failed(pid: u32, why: &str) -> anyhow::Error {
 }
 
 /// Does this process (same pid and name) still listen on the port? Guards against pid reuse.
-fn holds(l: &Listener) -> bool {
-    listeners().is_ok_and(|all| {
-        all.iter()
-            .any(|x| x.pid == l.pid && x.port == l.port && x.process == l.process)
-    })
+/// Not knowing is an error: it must never read as "already gone".
+fn holds(l: &Listener) -> Result<bool> {
+    let all =
+        listeners().map_err(|e| kill_failed(l.pid, &format!("can't list listeners: {e:#}")))?;
+    Ok(all
+        .iter()
+        .any(|x| x.pid == l.pid && x.port == l.port && x.process == l.process))
 }
 
 /// How `kill` freed the port.
@@ -393,7 +395,7 @@ pub enum Freed {
 pub fn kill(l: &Listener) -> Result<Freed> {
     let pid = l.pid;
     check_killable(pid)?;
-    if !holds(l) {
+    if !holds(l)? {
         return Ok(Freed::Stopped); // already gone, or the pid now belongs to something else
     }
     match send("-TERM", pid)? {
@@ -407,7 +409,7 @@ pub fn kill(l: &Listener) -> Result<Freed> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    if !holds(l) {
+    if !holds(l)? {
         return Ok(if alive(pid) {
             Freed::Released
         } else {
@@ -425,7 +427,7 @@ pub fn kill(l: &Listener) -> Result<Freed> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    if holds(l) {
+    if holds(l)? {
         Err(kill_failed(pid, "still holding the port after SIGKILL"))
     } else {
         Ok(Freed::Released)

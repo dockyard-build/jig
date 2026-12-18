@@ -266,3 +266,41 @@ fn block_past_the_last_port_is_rejected() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["error"]["code"], "ports_exhausted");
 }
+
+#[test]
+fn free_fails_instead_of_reporting_stopped_when_listeners_cant_be_read() {
+    let fx = Fx::new(47_700, 10);
+    let bin = fx.tmp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    for p in ["git", "sh", "kill", "ps", "chmod"] {
+        let out = Std::new("sh")
+            .args(["-c", &format!("command -v {p}")])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(out.stdout).unwrap();
+        std::os::unix::fs::symlink(real.trim(), bin.join(p)).unwrap();
+    }
+    let mut child = Std::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    // Lists `sleep` on the port once, then can't be run at all.
+    let lsof = bin.join("lsof");
+    fs::write(
+        &lsof,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *LISTEN*) chmod -x \"$0\"; printf 'p{pid}\\ncsleep\\nn*:47705\\n' ;; esac\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&lsof, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let out = fx
+        .jig()
+        .env("PATH", &bin)
+        .args(["--json", "--yes", "ports", "free", "47705"])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["error"]["code"], "kill_failed", "{v}");
+    assert!(alive(pid));
+    let _ = child.kill();
+    let _ = child.wait();
+}
