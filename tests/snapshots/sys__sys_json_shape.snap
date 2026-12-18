@@ -3,21 +3,39 @@ source: tests/sys.rs
 expression: "shape(&v, root.to_str().unwrap())"
 ---
 {
+  "disks": "<machine>",
+  "memory": {
+    "total": 0,
+    "used": 0,
+    "swap_total": 0,
+    "swap_used": 0
+  },
+  "cpu": {
+    "count": 0,
+    "percent": 0,
+    "load_average": [
+      0,
+      0,
+      0
+    ]
+  },
+  "top_cpu": "<machine>",
+  "top_memory": "<machine>",
   "clutter": {
     "items": [
       {
-        "age_days": 0,
-        "kind": "node_modules",
         "path": "<root>/code/a/node_modules",
+        "kind": "node_modules",
+        "size": 0,
         "reclaimable": 0,
-        "size": 0
+        "age_days": 0
       },
       {
-        "age_days": 0,
-        "kind": "target",
         "path": "<root>/code/r/target",
+        "kind": "target",
+        "size": 0,
         "reclaimable": 0,
-        "size": 0
+        "age_days": 0
       }
     ],
     "partial": false,
@@ -25,25 +43,7 @@ expression: "shape(&v, root.to_str().unwrap())"
       "<root>/code"
     ]
   },
-  "cpu": {
-    "count": 0,
-    "load_average": [
-      0,
-      0,
-      0
-    ],
-    "percent": 0
-  },
-  "dead_agents": [],
-  "disks": "<machine>",
   "docker": "<machine>",
-  "memory": {
-    "swap_total": 0,
-    "swap_used": 0,
-    "total": 0,
-    "used": 0
-  },
   "orphan_worktrees": [],
-  "top_cpu": "<machine>",
-  "top_memory": "<machine>"
+  "dead_agents": []
 }

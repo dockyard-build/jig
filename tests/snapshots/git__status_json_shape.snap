@@ -3,22 +3,22 @@ source: tests/git.rs
 expression: json(&out)
 ---
 {
-  "ahead": 1,
-  "base": "main",
-  "behind": 0,
   "branch": "main",
+  "base": "main",
+  "ahead": 1,
+  "behind": 0,
   "changes": [
     {
-      "area": "src",
-      "kind": "modified",
       "path": "src/a.rs",
-      "staged": false
+      "kind": "modified",
+      "staged": false,
+      "area": "src"
     },
     {
-      "area": ".",
-      "kind": "untracked",
       "path": "top.txt",
-      "staged": false
+      "kind": "untracked",
+      "staged": false,
+      "area": "."
     }
   ]
 }

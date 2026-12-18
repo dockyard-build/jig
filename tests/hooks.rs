@@ -293,6 +293,7 @@ fn stop_blocks_once_with_reason() {
     let wt = fx.agent_wt(&repo, "busy");
     fs::write(wt.join("notes.txt"), "unsaved").unwrap();
     let input = json!({"session_id": "s1", "cwd": wt, "stop_hook_active": false}).to_string();
+    let blocked = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).contains("block");
 
     let out = fx.hook(&wt, "stop", &input);
     assert!(out.status.success(), "{}", err(&out));
@@ -303,24 +304,24 @@ fn stop_blocks_once_with_reason() {
     // Same situation: never the same reminder twice.
     let out = fx.hook(&wt, "stop", &input);
     assert!(out.status.success());
-    assert!(
-        !String::from_utf8_lossy(&out.stdout).contains("block"),
-        "{}",
-        err(&out)
-    );
+    assert!(!blocked(&out), "{}", err(&out));
 
-    // Already continuing because of a stop hook: always allowed.
-    fs::write(wt.join("more.txt"), "x").unwrap();
-    let active = json!({"session_id": "s1", "cwd": wt, "stop_hook_active": true}).to_string();
+    // More dirty work is the same kind of situation: still allowed.
+    fs::write(wt.join("second.txt"), "x").unwrap();
+    let out = fx.hook(&wt, "stop", &input);
+    assert!(!blocked(&out), "{}", err(&out));
+
+    // Already continuing because of a stop hook: always allowed, even for a fresh session.
+    let active = json!({"session_id": "s3", "cwd": wt, "stop_hook_active": true}).to_string();
     let out = fx.hook(&wt, "stop", &active);
     assert!(out.status.success());
-    assert!(!String::from_utf8_lossy(&out.stdout).contains("block"));
+    assert!(!blocked(&out));
 
     // The main checkout is never nagged.
     let main = json!({"session_id": "s2", "cwd": repo}).to_string();
     fs::write(repo.join("scratch.txt"), "x").unwrap();
     let out = fx.hook(&repo, "stop", &main);
-    assert!(!String::from_utf8_lossy(&out.stdout).contains("block"));
+    assert!(!blocked(&out));
 }
 
 #[test]
@@ -334,6 +335,71 @@ fn stop_allows_on_bad_input() {
     }
 }
 
+#[test]
+fn hooks_work_through_a_symlinked_root() {
+    let fx = Fx::new();
+    let repo = fx.repo();
+    let link = fx.base().join("link");
+    std::os::unix::fs::symlink(fx.base().join("work"), &link).unwrap();
+    let via = link.join("app");
+    let wt = fx.agent_wt(&via, "linked");
+    assert!(wt.is_dir());
+    let wt_via = link.join(wt.strip_prefix(fx.base().join("work")).unwrap());
+    assert!(wt_via.is_dir(), "{wt_via:?}");
+
+    fs::write(wt.join("notes.txt"), "x").unwrap();
+    let input = json!({"session_id": "s", "cwd": wt_via}).to_string();
+    let out = fx.hook(&wt_via, "stop", &input);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("block"),
+        "{}",
+        err(&out)
+    );
+    fs::remove_file(wt.join("notes.txt")).unwrap();
+
+    let out = fx.hook(
+        &via,
+        "worktree-remove",
+        &json!({"worktree_path": wt_via}).to_string(),
+    );
+    assert!(out.status.success(), "{}", err(&out));
+    assert!(!wt.exists());
+    assert!(!fx.git(&repo, &["worktree", "list"]).contains("linked"));
+}
+
+#[test]
+fn worktree_create_is_idempotent_and_rolls_back() {
+    let fx = Fx::new();
+    let repo = fx.repo();
+    let first = fx.agent_wt(&repo, "again");
+    let second = fx.agent_wt(&repo, "again");
+    assert_eq!(first, second);
+
+    // Setup fails after `git worktree add`: nothing is left behind.
+    fs::write(
+        repo.join("package.json"),
+        r#"{"name":"x","packageManager":"pnpm@9.0.0"}"#,
+    )
+    .unwrap();
+    fs::write(repo.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+    fx.git(&repo, &["add", "-A"]);
+    fx.git(&repo, &["commit", "-q", "-m", "pnpm"]);
+    fx.fake("pnpm", "echo boom >&2; exit 1");
+    let input = json!({"name": "broken", "cwd": repo}).to_string();
+    let out = fx.hook(&repo, "worktree-create", &input);
+    assert!(!out.status.success(), "{}", err(&out));
+    assert!(out.stdout.is_empty(), "{}", err(&out));
+    assert!(!fx.git(&repo, &["worktree", "list"]).contains("broken"));
+    assert_eq!(fx.git(&repo, &["branch", "--list", "worktree-broken"]), "");
+    let reg = fs::read_to_string(fx.base().join("state/worktrees.json")).unwrap();
+    assert!(!reg.contains("worktree-broken"), "{reg}");
+    assert!(
+        !fx.base()
+            .join("work/app.worktrees/worktree-broken")
+            .exists()
+    );
+}
+
 fn commands(hooks: &Value, event: &str) -> Vec<String> {
     hooks[event]
         .as_array()
@@ -344,37 +410,31 @@ fn commands(hooks: &Value, event: &str) -> Vec<String> {
         .collect()
 }
 
+impl Fx {
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        self.jig(&self.base()).args(args).output().unwrap()
+    }
+}
+
 #[test]
-fn install_claude_writes_plugin_dir() {
+fn install_claude_merges_settings() {
     let fx = Fx::new();
+    // The agent binary is never needed (nor called).
     let log = fx.base().join("claude-calls");
-    fx.fake(
-        "claude",
-        &format!("echo \"$@\" >> {}\nexit 0", log.display()),
-    );
-    let out = fx
-        .jig(&fx.base())
-        .args(["agent", "hooks", "install", "claude"])
-        .output()
-        .unwrap();
+    fx.fake("claude", &format!("echo \"$@\" >> {}", log.display()));
+    let out = fx.run(&["agent", "hooks", "install", "claude"]);
     assert!(out.status.success(), "{}", err(&out));
-    assert!(
-        fs::read_to_string(&log)
-            .unwrap()
-            .contains("plugin validate")
-    );
-    let dir = fx.home().join(".claude/skills/jig");
-    let manifest = fx.read_json(&dir.join(".claude-plugin/plugin.json"));
-    assert_eq!(manifest["name"], "jig");
-    let hooks = fx.read_json(&dir.join("hooks/hooks.json"));
+    assert!(!log.exists());
+    let v = fx.read_json(&fx.home().join(".claude/settings.json"));
     for (event, arg) in [
         ("WorktreeCreate", "worktree-create"),
         ("WorktreeRemove", "worktree-remove"),
         ("SessionStart", "session-start"),
         ("Stop", "stop"),
+        ("SubagentStop", "stop"),
     ] {
-        let cmds = commands(&hooks["hooks"], event);
-        assert_eq!(cmds.len(), 1, "{event}: {hooks:#}");
+        let cmds = commands(&v["hooks"], event);
+        assert_eq!(cmds.len(), 1, "{event}: {v:#}");
         let (exe, rest) = cmds[0].split_once(" hook ").unwrap();
         assert!(
             Path::new(exe).is_absolute() && exe.ends_with("jig"),
@@ -382,39 +442,45 @@ fn install_claude_writes_plugin_dir() {
         );
         assert_eq!(rest, format!("{arg} --agent claude"));
     }
-    let skill = fs::read_to_string(dir.join("skills/jig/SKILL.md")).unwrap();
+    let skill = fs::read_to_string(fx.home().join(".claude/skills/jig/SKILL.md")).unwrap();
     assert!(
         skill.starts_with("---\nname: jig\ndescription: "),
         "{skill}"
     );
-    assert!(!fx.home().join(".claude/settings.json").exists());
+    assert!(!fx.home().join(".claude/skills/jig/.claude-plugin").exists());
 
-    let st = fx
-        .jig(&fx.base())
-        .args(["--json", "agent", "hooks", "status"])
-        .output()
-        .unwrap();
+    let st = fx.run(&["--json", "agent", "hooks", "status"]);
     let v: Value = serde_json::from_slice(&st.stdout).unwrap();
     assert_eq!(v["agents"][0]["agent"], "claude");
     assert_eq!(v["agents"][0]["installed"], true, "{v:#}");
+    assert!(
+        v["agents"][0]["skill"]
+            .as_str()
+            .unwrap()
+            .ends_with("SKILL.md")
+    );
     assert_eq!(v["agents"][1]["installed"], false, "{v:#}");
+    assert_eq!(v["agents"][1]["skill"], Value::Null);
 }
 
 #[test]
-fn install_claude_falls_back_to_settings() {
+fn install_claude_keeps_other_hooks_and_order() {
     let fx = Fx::new();
-    fx.fake("claude", "echo 'invalid manifest' >&2; exit 1");
     let settings = fx.home().join(".claude/settings.json");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    let mine = json!({"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}});
-    fs::write(&settings, serde_json::to_string_pretty(&mine).unwrap()).unwrap();
+    let mine = r#"{
+  "model": "x",
+  "hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "say done"}]}],
+    "Notification": []
+  },
+  "env": {"Z": "1", "A": "2"}
+}"#;
+    fs::write(&settings, mine).unwrap();
+    let mine: Value = serde_json::from_str(mine).unwrap();
 
     for _ in 0..2 {
-        let out = fx
-            .jig(&fx.base())
-            .args(["agent", "hooks", "install", "claude"])
-            .output()
-            .unwrap();
+        let out = fx.run(&["agent", "hooks", "install", "claude"]);
         assert!(out.status.success(), "{}", err(&out));
     }
     let v = fx.read_json(&settings);
@@ -424,16 +490,11 @@ fn install_claude_falls_back_to_settings() {
     assert_eq!(stop[0], "say done");
     assert_eq!(commands(&v["hooks"], "WorktreeCreate").len(), 1);
     assert!(fx.home().join(".claude/settings.json.bak").exists());
-    assert!(!fx.home().join(".claude/skills/jig/.claude-plugin").exists());
-    assert!(fx.home().join(".claude/skills/jig/SKILL.md").exists());
 
-    let out = fx
-        .jig(&fx.base())
-        .args(["agent", "hooks", "uninstall", "claude"])
-        .output()
-        .unwrap();
+    let out = fx.run(&["agent", "hooks", "uninstall", "claude"]);
     assert!(out.status.success(), "{}", err(&out));
-    assert_eq!(fx.read_json(&settings), mine);
+    // Same document, same key order (Map equality ignores order, the text doesn't).
+    assert_eq!(fx.read_json(&settings).to_string(), mine.to_string());
     assert!(!fx.home().join(".claude/skills/jig").exists());
 }
 
@@ -445,11 +506,7 @@ fn install_codex_merges_hooks_json() {
     let mine = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify"}]}]}});
     fs::write(&hooks, mine.to_string()).unwrap();
     for _ in 0..2 {
-        let out = fx
-            .jig(&fx.base())
-            .args(["agent", "hooks", "install", "codex"])
-            .output()
-            .unwrap();
+        let out = fx.run(&["agent", "hooks", "install", "codex"]);
         assert!(out.status.success(), "{}", err(&out));
         assert!(String::from_utf8_lossy(&out.stdout).contains("/hooks"));
     }
@@ -471,15 +528,14 @@ fn uninstall_removes_exactly_ours() {
     fs::create_dir_all(hooks.parent().unwrap()).unwrap();
     let mine = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify"}]}]}});
     fs::write(&hooks, mine.to_string()).unwrap();
-    fx.fake("claude", "exit 0");
-    let run = |args: &[&str]| {
-        let out = fx.jig(&fx.base()).args(args).output().unwrap();
+    let ok = |args: &[&str]| {
+        let out = fx.run(args);
         assert!(out.status.success(), "{}", err(&out));
     };
-    run(&["agent", "hooks", "install", "all"]);
-    // Someone else's file in the skills dir stays.
+    ok(&["agent", "hooks", "install", "all"]);
+    // Someone else's file beside our skill stays.
     fs::write(fx.home().join(".claude/skills/jig/notes.md"), "mine").unwrap();
-    run(&["agent", "hooks", "uninstall", "all"]);
+    ok(&["agent", "hooks", "uninstall", "all"]);
     assert_eq!(fx.read_json(&hooks), mine);
     assert!(!fx.home().join(".agents/skills/jig").exists());
     let left: Vec<_> = fs::read_dir(fx.home().join(".claude/skills/jig"))
@@ -487,34 +543,77 @@ fn uninstall_removes_exactly_ours() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(left, vec!["notes.md"]);
+    // Nothing of ours left in settings.json.
+    let s = fx.read_json(&fx.home().join(".claude/settings.json"));
+    assert_eq!(s, json!({}), "{s:#}");
+}
+
+#[test]
+fn foreign_skill_and_malformed_files_are_refused() {
+    let fx = Fx::new();
+    // A SKILL.md we didn't write: never replaced, never removed.
+    let skill = fx.home().join(".claude/skills/jig/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&skill, "---\nname: jig\ndescription: mine\n---\n").unwrap();
+    let out = fx.run(&["agent", "hooks", "install", "claude"]);
+    assert!(!out.status.success());
+    assert!(!fx.home().join(".claude/settings.json").exists());
+    let out = fx.run(&["agent", "hooks", "uninstall", "claude"]);
+    assert!(out.status.success(), "{}", err(&out));
+    assert_eq!(
+        fs::read_to_string(&skill).unwrap(),
+        "---\nname: jig\ndescription: mine\n---\n"
+    );
+    fs::remove_file(&skill).unwrap();
+
+    // Malformed settings.json / hooks.json: refused, byte-identical after.
+    let settings = fx.home().join(".claude/settings.json");
+    let codex = fx.home().join(".codex/hooks.json");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    for (file, agent, body) in [
+        (&settings, "claude", "{\"model\": \"x\",, }"),
+        (&codex, "codex", r#"{"hooks": [1, 2]}"#),
+        (&codex, "codex", r#"{"hooks": {"Stop": {"not": "a list"}}}"#),
+    ] {
+        fs::write(file, body).unwrap();
+        for verb in ["install", "uninstall"] {
+            let out = fx.run(&["agent", "hooks", verb, agent]);
+            assert!(!out.status.success(), "{verb} {agent} {body}");
+            assert_eq!(fs::read_to_string(file).unwrap(), body);
+        }
+        assert!(!file.with_extension("json.bak").exists());
+    }
+    assert!(!skill.exists() && !fx.home().join(".agents").exists());
 }
 
 #[test]
 fn install_dry_run_writes_nothing() {
     let fx = Fx::new();
-    let log = fx.base().join("claude-calls");
-    fx.fake("claude", &format!("echo \"$@\" >> {}", log.display()));
-    let out = fx
-        .jig(&fx.base())
-        .args(["--json", "agent", "hooks", "install", "all", "--dry-run"])
-        .output()
-        .unwrap();
+    let out = fx.run(&["--json", "agent", "hooks", "install", "all", "--dry-run"]);
     assert!(out.status.success(), "{}", err(&out));
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let files: Vec<&str> = v["installed"][0]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
     assert!(
-        !v["installed"][0]["files"].as_array().unwrap().is_empty(),
+        files.iter().any(|f| f.ends_with(".claude/settings.json")),
         "{v:#}"
     );
     assert_eq!(fs::read_dir(fx.home()).unwrap().count(), 0);
-    assert!(!log.exists());
 }
 
 #[test]
 fn repo_has_no_vendor_name() {
-    let needle = ["claude", "code"].join(" ");
+    let needles: Vec<String> = [" ", "-", "_", ""]
+        .iter()
+        .map(|sep| ["claude", "code"].join(sep))
+        .collect();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut hits = vec![];
-    fn walk(dir: &Path, needle: &str, hits: &mut Vec<PathBuf>) {
+    fn walk(dir: &Path, needles: &[String], hits: &mut Vec<PathBuf>) {
         for e in fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
             let name = e.file_name();
@@ -524,14 +623,15 @@ fn repo_has_no_vendor_name() {
                 continue;
             }
             if p.is_dir() {
-                walk(&p, needle, hits);
-            } else if let Ok(s) = fs::read_to_string(&p)
-                && s.to_lowercase().contains(needle)
-            {
-                hits.push(p);
+                walk(&p, needles, hits);
+            } else if let Ok(s) = fs::read_to_string(&p) {
+                let s = s.to_lowercase();
+                if needles.iter().any(|n| s.contains(n.as_str())) {
+                    hits.push(p);
+                }
             }
         }
     }
-    walk(root, &needle, &mut hits);
+    walk(root, &needles, &mut hits);
     assert!(hits.is_empty(), "{hits:?}");
 }

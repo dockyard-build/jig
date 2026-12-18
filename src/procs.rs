@@ -112,6 +112,25 @@ fn agent_cli(p: &Proc) -> bool {
         .any(|a| AGENT_CLIS.contains(&base(a).to_lowercase().as_str()))
 }
 
+/// Started by an agent CLI with no shell in between: its MCP servers and helpers, not the
+/// commands it ran through a shell (a dev server it started goes through one).
+pub fn agent_spawned(procs: &[Proc], p: &Proc) -> bool {
+    let by: HashMap<u32, &Proc> = procs.iter().map(|q| (q.pid, q)).collect();
+    let mut cur = by.get(&p.ppid);
+    for _ in 0..64 {
+        let Some(q) = cur else { return false };
+        if agent_cli(q) {
+            return true;
+        }
+        let name = q.argv.first().map_or(q.name.as_str(), String::as_str);
+        if SHELLS.contains(&base(name)) {
+            return false;
+        }
+        cur = by.get(&q.ppid);
+    }
+    false
+}
+
 /// Run by an editor (a language server, or anything under an app or editor) or an agent CLI
 /// itself: never stopped, not even by an explicit `wt done`.
 pub fn editor_or_agent(procs: &[Proc], p: &Proc) -> bool {

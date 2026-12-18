@@ -439,6 +439,11 @@ pub fn all_entries() -> Result<Vec<(String, String, PathBuf)>> {
         .collect())
 }
 
+/// The registry record of the worktree called `name`, if jig made it.
+pub fn record(project: &Project, name: &str) -> Result<Option<WorktreeRecord>> {
+    Ok(registry(project)?.remove(name))
+}
+
 /// Merge `fields` into the record of the worktree called `name` (e.g. who created it).
 pub fn tag(project: &Project, name: &str, fields: Map<String, Value>) -> Result<()> {
     state::update(STORE, |m: &mut Registry| {

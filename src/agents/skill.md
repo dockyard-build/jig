@@ -2,6 +2,7 @@
 name: jig
 description: Use when creating, listing or finishing git worktrees, starting dev servers in a worktree, or when disk space, build output or stray dev processes come up. jig manages worktrees on this machine; never run `git worktree add` or `git worktree remove` directly.
 ---
+<!-- installed by jig: `jig agent hooks uninstall` removes this file -->
 
 # jig: worktrees, ports and clean-up
 

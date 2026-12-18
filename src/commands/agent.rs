@@ -155,17 +155,17 @@ fn run_hooks(ctx: &Ctx, action: HooksAction) -> Result<()> {
                 .collect::<Result<Vec<_>>>()?;
             return emit(ctx, &json!({ "agents": all }), || {
                 all.iter()
-                    .map(|s| match s.method {
-                        Some(m) => format!(
-                            "{}: installed ({m}) at {}\n",
+                    .map(|s| {
+                        let shown = |p: &Option<std::path::PathBuf>| {
+                            p.as_ref()
+                                .map_or_else(|| "not installed".into(), |p| p.display().to_string())
+                        };
+                        format!(
+                            "{}: hooks {}; skill {}\n",
                             s.agent,
-                            s.files
-                                .iter()
-                                .map(|f| f.display().to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                        None => format!("{}: not installed\n", s.agent),
+                            shown(&s.hooks),
+                            shown(&s.skill)
+                        )
                     })
                     .collect()
             });

@@ -3,7 +3,6 @@
 //! Worktree creation and removal fail loudly (the agent must not carry on in the wrong place);
 //! session start and stop never fail — a broken hook must not trap or block an agent.
 
-use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,7 +16,7 @@ use crate::config::Config;
 use crate::output::{Ctx, JigError};
 use crate::paths::{self, Project};
 use crate::util::git;
-use crate::{brand, guard, procs, reclaim, state, worktree};
+use crate::{brand, guard, ports, procs, reclaim, state, worktree};
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Event {
@@ -105,6 +104,15 @@ fn create(ctx: &Ctx, raw: &str, agent: &str) -> Result<PathBuf> {
     let project = repo_project(&cwd)?;
     let name = format!("worktree-{}", input.name);
     let dir = worktree::path_for(&Config::load(&project)?, &project, &name);
+    let created_by = format!("agent:{agent}");
+    // Asked again for one it already made (a retry): the same directory.
+    if dir.is_dir()
+        && let Some(rec) = worktree::record(&project, &name)?
+        && rec.extra.get("created_by").and_then(Value::as_str) == Some(created_by.as_str())
+        && canon(&rec.path) == canon(&dir)
+    {
+        return Ok(rec.path);
+    }
     // The agent refuses a worktree inside another checkout; say why instead of failing later.
     if let Some(top) = enclosing_checkout(&dir) {
         return Err(JigError::new(
@@ -118,14 +126,52 @@ fn create(ctx: &Ctx, raw: &str, agent: &str) -> Result<PathBuf> {
         .with_hint("set worktrees.dir to a directory outside any repository (`jig config`)")
         .into());
     }
-    let rec = worktree::create_with(ctx, &project, &name, None, true)?;
+    let root = worktree::main_root(&project);
+    let branch_existed = crate::git::git_ok(
+        &root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ],
+    )?;
+    let existed = dir.exists();
+    let rec = match worktree::create_with(ctx, &project, &name, None, true) {
+        Ok(r) => r,
+        Err(e) => {
+            if !existed {
+                rollback(&project, &root, &name, &dir, branch_existed);
+            }
+            return Err(e);
+        }
+    };
     let mut tag = Map::new();
-    tag.insert("created_by".into(), Value::from(format!("agent:{agent}")));
+    tag.insert("created_by".into(), Value::from(created_by));
     if let Some(s) = input.session_id {
         tag.insert("session".into(), Value::from(s));
     }
     worktree::tag(&project, &name, tag)?;
     Ok(rec.path)
+}
+
+/// Undo a creation that failed part way: the worktree (it is ours and brand new), its registry
+/// entry and port block, and the branch if we made it and it has nothing of its own.
+fn rollback(project: &Project, root: &Path, name: &str, dir: &Path, branch_existed: bool) {
+    let d = dir.to_string_lossy();
+    if dir.exists() {
+        let _ = git(&["worktree", "remove", "--force", &d], root);
+    }
+    let _ = git(&["worktree", "prune"], root);
+    if !branch_existed
+        && let Ok(base) = crate::git::base_branch(root)
+        && git(&["rev-list", "--count", &format!("{base}..{name}")], root).is_ok_and(|n| n == "0")
+    {
+        let _ = git(&["branch", "-D", name], root);
+    }
+    let _ = worktree::forget(&project.trust_key(), name);
+    let _ = ports::release(project, name);
+    eprintln!("{}: rolled back the worktree {}", brand::BIN, dir.display());
 }
 
 /// The git checkout holding `dir` (or its nearest existing parent), if any.
@@ -151,7 +197,7 @@ fn remove(raw: &str) -> Result<ExitCode> {
     let project = repo_project(&path)?;
     let w = worktree::list(&project)?
         .into_iter()
-        .find(|w| !w.main && w.path == path)
+        .find(|w| !w.main && canon(&w.path) == path)
         .ok_or_else(|| {
             JigError::new(
                 "unknown_worktree",
@@ -223,13 +269,17 @@ fn stop_reason(raw: &str) -> Option<String> {
     let w = worktree::list(&project)
         .ok()?
         .into_iter()
-        .filter(|w| !w.main && cwd.starts_with(&w.path))
+        .filter(|w| !w.main && cwd.starts_with(canon(&w.path)))
         .max_by_key(|w| w.path.as_os_str().len())?;
 
     let all = procs::snapshot();
     let mut running: Vec<&procs::Proc> = procs::inside(&all, &w.path)
         .into_iter()
-        .filter(|p| procs::is_dev_tool(p) && !procs::editor_or_agent(&all, p))
+        .filter(|p| {
+            procs::is_dev_tool(p)
+                && !procs::editor_or_agent(&all, p)
+                && !procs::agent_spawned(&all, p)
+        })
         .collect();
     running.sort_by_key(|p| p.pid);
     let dirty = w.dirty.unwrap_or(0);
@@ -264,16 +314,16 @@ fn stop_reason(raw: &str) -> Option<String> {
         return None;
     }
 
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (
-        &w.path,
-        dirty,
-        running.iter().map(|p| p.pid).collect::<Vec<_>>(),
-        finished,
-    )
-        .hash(&mut h);
-    let key = (session.to_string(), h.finish());
-    let fresh = state::update("hook-stop", |seen: &mut Vec<(String, u64)>| {
+    // The kind of situation, not its details: more edits to dirty work don't re-remind, a new
+    // dev process or a merge does.
+    let pids: Vec<String> = running.iter().map(|p| p.pid.to_string()).collect();
+    let key = format!(
+        "{session}|{}|dirty={}|pids={}|finished={finished}",
+        w.path.display(),
+        dirty > 0,
+        pids.join(",")
+    );
+    let fresh = state::update("hook-stop", |seen: &mut Vec<String>| {
         if seen.contains(&key) {
             return Ok(false);
         }

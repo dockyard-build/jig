@@ -1,14 +1,13 @@
 //! Installing jig into coding agents: hooks that route worktree creation and removal through
 //! `jig hook <event>` and remind agents to clean up, plus a skill that says how to use jig.
 //!
-//! claude: a self-loading plugin folder at `~/.claude/skills/jig/` (checked with
-//! `claude plugin validate` when that binary exists), else the handlers merged into
-//! `~/.claude/settings.json` with the skill beside them. codex: `~/.agents/skills/jig/SKILL.md`
-//! and handlers merged into `$CODEX_HOME/hooks.json` (default `~/.codex`).
+//! claude: handlers merged into `~/.claude/settings.json`, skill at `~/.claude/skills/jig/`.
+//! codex: handlers merged into `$CODEX_HOME/hooks.json` (default `~/.codex`), skill at
+//! `~/.agents/skills/jig/`. Install checks every file before changing any; uninstall removes
+//! only our handlers and only a SKILL.md carrying our marker.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
@@ -17,6 +16,8 @@ use serde_json::{Value, json};
 use crate::{brand, guard};
 
 pub const SKILL: &str = include_str!("skill.md");
+/// In [`SKILL`]: a SKILL.md holding this line was written by us and may be replaced or removed.
+const MARKER: &str = "<!-- installed by jig";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Agent {
@@ -48,17 +49,34 @@ impl Agent {
             Agent::Codex => &[("SessionStart", "session-start", 30), ("Stop", "stop", 30)],
         }
     }
+
+    /// (hooks file, skill file).
+    fn files(self) -> Result<(PathBuf, PathBuf)> {
+        let home = dirs::home_dir().ok_or_else(|| anyhow!("can't find your home directory"))?;
+        Ok(match self {
+            Agent::Claude => (
+                home.join(".claude/settings.json"),
+                home.join(".claude/skills")
+                    .join(brand::DIR)
+                    .join("SKILL.md"),
+            ),
+            Agent::Codex => (
+                std::env::var_os("CODEX_HOME")
+                    .map_or_else(|| home.join(".codex"), PathBuf::from)
+                    .join("hooks.json"),
+                home.join(".agents/skills")
+                    .join(brand::DIR)
+                    .join("SKILL.md"),
+            ),
+        })
+    }
 }
 
-/// What install or uninstall did (or, with `dry_run`, would do).
+/// What install or uninstall changed (or, with `dry_run`, would change).
 #[derive(Debug, Serialize)]
 pub struct Change {
     pub agent: &'static str,
-    /// "plugin", "settings" or "hooks.json".
-    pub method: &'static str,
     pub files: Vec<PathBuf>,
-    /// `claude plugin validate` said yes/no; None when it wasn't run.
-    pub validated: Option<bool>,
     pub note: Option<String>,
     pub dry_run: bool,
 }
@@ -66,36 +84,12 @@ pub struct Change {
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub agent: &'static str,
+    /// Our handlers are in the hooks file.
     pub installed: bool,
-    pub method: Option<&'static str>,
-    pub files: Vec<PathBuf>,
-}
-
-fn home() -> Result<PathBuf> {
-    dirs::home_dir().ok_or_else(|| anyhow!("can't find your home directory"))
-}
-
-fn plugin_dir() -> Result<PathBuf> {
-    Ok(home()?.join(".claude/skills").join(brand::DIR))
-}
-
-fn settings_file() -> Result<PathBuf> {
-    Ok(home()?.join(".claude/settings.json"))
-}
-
-fn codex_hooks() -> Result<PathBuf> {
-    let dir = match std::env::var_os("CODEX_HOME") {
-        Some(d) => PathBuf::from(d),
-        None => home()?.join(".codex"),
-    };
-    Ok(dir.join("hooks.json"))
-}
-
-fn codex_skill() -> Result<PathBuf> {
-    Ok(home()?
-        .join(".agents/skills")
-        .join(brand::DIR)
-        .join("SKILL.md"))
+    /// The hooks file holding our handlers.
+    pub hooks: Option<PathBuf>,
+    /// Our skill.
+    pub skill: Option<PathBuf>,
 }
 
 /// jig as the hook command should name it: the PATH entry (e.g. Homebrew's symlink, which
@@ -129,41 +123,100 @@ fn ours(cmd: &str, agent: Agent) -> bool {
     })
 }
 
-/// `{"hooks": {Event: [{"hooks": [{type, command, timeout}]}]}}` for the agent's events.
-fn handlers(exe: &Path, agent: Agent) -> Result<Value> {
-    let mut hooks = serde_json::Map::new();
-    for (event, arg, timeout) in agent.events() {
-        hooks.insert(
-            (*event).into(),
-            json!([{"hooks": [{"type": "command", "command": command(exe, arg, agent)?,
-                "timeout": timeout}]}]),
-        );
-    }
-    Ok(json!({ "hooks": hooks }))
+fn is_ours(h: &Value, agent: Agent) -> bool {
+    h.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|c| ours(c, agent))
 }
 
-/// The plugin folder's files, relative to it.
-fn plugin_files(exe: &Path) -> Result<Vec<(PathBuf, String)>> {
-    let manifest = json!({
-        "name": brand::DIR,
-        "description": "Route agent worktrees through jig and remind agents to clean up",
-        "version": env!("CARGO_PKG_VERSION"),
-        "license": env!("CARGO_PKG_LICENSE"),
-    });
-    Ok(vec![
-        (
-            ".claude-plugin/plugin.json".into(),
-            serde_json::to_string_pretty(&manifest)? + "\n",
-        ),
-        (
-            "hooks/hooks.json".into(),
-            serde_json::to_string_pretty(&handlers(exe, Agent::Claude)?)? + "\n",
-        ),
-        (
-            format!("skills/{}/SKILL.md", brand::DIR).into(),
-            SKILL.into(),
-        ),
-    ])
+/// Drop our handlers; a group or event is dropped only when removing ours emptied it, and
+/// `hooks` only when that emptied it too.
+fn strip(v: &mut Value, agent: Agent) {
+    let Some(hooks) = v.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let mut emptied = vec![];
+    for (event, groups) in hooks.iter_mut() {
+        let Some(groups) = groups.as_array_mut() else {
+            continue;
+        };
+        let n = groups.len();
+        groups.retain_mut(|g| {
+            let Some(hs) = g.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let had = hs.len();
+            hs.retain(|h| !is_ours(h, agent));
+            !(hs.len() < had && hs.is_empty())
+        });
+        if groups.len() < n && groups.is_empty() {
+            emptied.push(event.clone());
+        }
+    }
+    hooks.retain(|k, _| !emptied.contains(k));
+    if !emptied.is_empty()
+        && hooks.is_empty()
+        && let Some(o) = v.as_object_mut()
+    {
+        o.shift_remove("hooks");
+    }
+}
+
+/// `v` with our handlers removed and, with `exe`, added back (once per event, at the end).
+/// Refuses a document that isn't an object with an object of lists under `hooks`.
+fn merged(path: &Path, mut v: Value, agent: Agent, exe: Option<&Path>) -> Result<Value> {
+    let bad = |why: &str| {
+        anyhow!(
+            "{}: {why}; fix it and run this again (nothing was changed)",
+            path.display()
+        )
+    };
+    let Some(top) = v.as_object() else {
+        return Err(bad("expected a JSON object"));
+    };
+    match top.get("hooks") {
+        None => {}
+        Some(Value::Object(h)) => {
+            if h.values().any(|g| !g.is_array()) {
+                return Err(bad("every event under `hooks` must be a list"));
+            }
+        }
+        Some(_) => return Err(bad("`hooks` must be an object")),
+    }
+    strip(&mut v, agent);
+    if let Some(exe) = exe {
+        let hooks = v
+            .as_object_mut()
+            .expect("checked above")
+            .entry("hooks")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("checked above");
+        for (event, arg, timeout) in agent.events() {
+            hooks
+                .entry(*event)
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("checked above")
+                .push(json!({"hooks": [{"type": "command",
+                    "command": command(exe, arg, agent)?, "timeout": timeout}]}));
+        }
+    }
+    Ok(v)
+}
+
+/// The file's JSON, None when it doesn't exist. Malformed JSON is an error.
+fn read_json(path: &Path) -> Result<Option<Value>> {
+    match fs::read_to_string(path) {
+        Ok(s) => serde_json::from_str(&s).map(Some).with_context(|| {
+            format!(
+                "{} is not valid JSON; fix it and run this again (nothing was changed)",
+                path.display()
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 fn write(path: &Path, body: &str) -> Result<()> {
@@ -173,279 +226,103 @@ fn write(path: &Path, body: &str) -> Result<()> {
     fs::write(path, body).with_context(|| format!("writing {}", path.display()))
 }
 
-/// Remove `file` if it exists, then every directory above it up to and including `top` that is
-/// left empty.
-fn remove_file(file: &Path, top: &Path) -> Result<bool> {
-    let existed = file.exists();
-    if existed {
-        fs::remove_file(file).with_context(|| format!("removing {}", file.display()))?;
+/// Replace the hooks file, keeping the previous bytes in `<file>.bak`.
+fn write_json(path: &Path, v: &Value) -> Result<()> {
+    if path.exists() {
+        fs::copy(path, path.with_extension("json.bak"))
+            .with_context(|| format!("backing up {}", path.display()))?;
     }
-    for d in file.ancestors().skip(1) {
-        if !d.starts_with(top) || fs::remove_dir(d).is_err() {
-            break;
-        }
-    }
-    Ok(existed)
+    write(path, &(serde_json::to_string_pretty(v)? + "\n"))
 }
 
-fn read_json(path: &Path) -> Result<Option<Value>> {
-    match fs::read_to_string(path) {
-        Ok(s) => serde_json::from_str(&s).map(Some).with_context(|| {
-            format!(
-                "{} is not valid JSON; fix it and run this again",
-                path.display()
-            )
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    }
-}
-
-/// Drop our handlers (and groups and events left empty) from a `{"hooks": ...}` document.
-fn strip(v: &mut Value, agent: Agent) {
-    let Some(hooks) = v.get_mut("hooks").and_then(Value::as_object_mut) else {
-        return;
-    };
-    for groups in hooks.values_mut() {
-        let Some(groups) = groups.as_array_mut() else {
-            continue;
-        };
-        for g in groups.iter_mut() {
-            if let Some(hs) = g.get_mut("hooks").and_then(Value::as_array_mut) {
-                hs.retain(|h| !h["command"].as_str().is_some_and(|c| ours(c, agent)));
-            }
-        }
-        groups.retain(|g| g["hooks"].as_array().is_none_or(|hs| !hs.is_empty()));
-    }
-    hooks.retain(|_, g| g.as_array().is_none_or(|a| !a.is_empty()));
-    if hooks.is_empty()
-        && let Some(o) = v.as_object_mut()
-    {
-        o.remove("hooks");
-    }
-}
-
-/// Rewrite the hooks file with ours replaced (`add`) or removed. Strict JSON in and out; the
-/// previous contents go to `<file>.bak`. Whether anything changed.
-fn edit_hooks_file(path: &Path, agent: Agent, add: Option<&Path>, dry_run: bool) -> Result<bool> {
-    let before = read_json(path)?;
-    if before.is_none() && add.is_none() {
-        return Ok(false);
-    }
-    let mut v = before.clone().unwrap_or_else(|| json!({}));
-    if !v.is_object() || v.get("hooks").is_some_and(|h| !h.is_object()) {
-        return Err(anyhow!(
-            "{} doesn't look like a settings/hooks file (expected an object with a `hooks` object)",
-            path.display()
-        ));
-    }
-    strip(&mut v, agent);
-    if let Some(exe) = add {
-        let ours = handlers(exe, agent)?;
-        let hooks = v
-            .as_object_mut()
-            .expect("checked above")
-            .entry("hooks")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .expect("checked above");
-        for (event, groups) in ours["hooks"].as_object().expect("built above") {
-            let slot = hooks.entry(event.clone()).or_insert_with(|| json!([]));
-            let Some(list) = slot.as_array_mut() else {
-                return Err(anyhow!("{}: hooks.{event} is not a list", path.display()));
-            };
-            list.extend(groups.as_array().expect("built above").iter().cloned());
-        }
-    }
-    if before.as_ref() == Some(&v) {
-        return Ok(false);
-    }
-    if !dry_run {
-        if let Some(old) = &before {
-            write(
-                &path.with_extension("json.bak"),
-                &(serde_json::to_string_pretty(old)? + "\n"),
-            )?;
-        }
-        write(path, &(serde_json::to_string_pretty(&v)? + "\n"))?;
-    }
-    Ok(true)
-}
-
-/// Ask `claude plugin validate` about the plugin, built in a scratch dir. None when there is no
-/// `claude` to ask.
-fn validate(files: &[(PathBuf, String)]) -> Result<(Option<bool>, Option<String>)> {
-    let tmp = std::env::temp_dir().join(format!("{}-plugin-{}", brand::DIR, std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    for (rel, body) in files {
-        write(&tmp.join(rel), body)?;
-    }
-    let out = Command::new("claude")
-        .args(["plugin", "validate"])
-        .arg(&tmp)
-        .output();
-    let _ = fs::remove_dir_all(&tmp);
-    Ok(match out {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
-        Err(e) => (Some(false), Some(format!("claude plugin validate: {e}"))),
-        Ok(o) if o.status.success() => (Some(true), None),
-        Ok(o) => (
-            Some(false),
-            Some(format!(
-                "claude plugin validate rejected the plugin ({}), so the hooks went into settings.json",
-                String::from_utf8_lossy(&o.stderr).trim()
-            )),
-        ),
-    })
+/// None: no skill file; Some(true): ours.
+fn skill_is_ours(path: &Path) -> Option<bool> {
+    fs::read_to_string(path)
+        .ok()
+        .map(|s| s.lines().any(|l| l.starts_with(MARKER)))
 }
 
 pub fn install(agent: Agent, dry_run: bool) -> Result<Change> {
     let exe = exe()?;
-    match agent {
-        Agent::Claude => install_claude(&exe, dry_run),
-        Agent::Codex => {
-            let (hooks, skill) = (codex_hooks()?, codex_skill()?);
-            edit_hooks_file(&hooks, agent, Some(&exe), dry_run)?;
-            if !dry_run {
-                write(&skill, SKILL)?;
-            }
-            Ok(Change {
-                agent: agent.name(),
-                method: "hooks.json",
-                files: vec![hooks, skill],
-                validated: None,
-                note: Some(
-                    "codex asks you to review and trust new hooks once: run /hooks in codex".into(),
-                ),
-                dry_run,
-            })
-        }
+    let (hooks, skill) = agent.files()?;
+    // Check everything before changing anything.
+    let before = read_json(&hooks)?;
+    let after = merged(
+        &hooks,
+        before.clone().unwrap_or_else(|| json!({})),
+        agent,
+        Some(&exe),
+    )?;
+    if skill_is_ours(&skill) == Some(false) {
+        return Err(anyhow!(
+            "{} exists and wasn't written by {}; move it away and run this again (nothing was changed)",
+            skill.display(),
+            brand::BIN
+        ));
     }
-}
-
-fn install_claude(exe: &Path, dry_run: bool) -> Result<Change> {
-    let dir = plugin_dir()?;
-    let settings = settings_file()?;
-    let files = plugin_files(exe)?;
-    let (validated, note) = if dry_run {
-        (None, None)
-    } else {
-        validate(&files)?
-    };
-    if validated == Some(false) {
-        // Fallback: the skill as a plain skill, the handlers in settings.json.
+    let mut files = vec![];
+    if before.as_ref() != Some(&after) {
         if !dry_run {
-            for (rel, _) in &files {
-                remove_file(&dir.join(rel), &dir)?;
-            }
-            write(&dir.join("SKILL.md"), SKILL)?;
+            write_json(&hooks, &after)?;
         }
-        edit_hooks_file(&settings, Agent::Claude, Some(exe), dry_run)?;
-        return Ok(Change {
-            agent: "claude",
-            method: "settings",
-            files: vec![settings, dir.join("SKILL.md")],
-            validated,
-            note,
-            dry_run,
-        });
+        files.push(hooks);
     }
-    if !dry_run {
-        for (rel, body) in &files {
-            write(&dir.join(rel), body)?;
+    if fs::read_to_string(&skill).ok().as_deref() != Some(SKILL) {
+        if !dry_run {
+            write(&skill, SKILL)?;
         }
-        // Moving from the fallback: never leave both sets of handlers.
-        remove_file(&dir.join("SKILL.md"), &dir)?;
-        edit_hooks_file(&settings, Agent::Claude, None, false)?;
+        files.push(skill);
     }
     Ok(Change {
-        agent: "claude",
-        method: "plugin",
-        files: files.iter().map(|(rel, _)| dir.join(rel)).collect(),
-        validated,
-        note: validated
-            .is_none()
-            .then(|| "no `claude` binary found to validate the plugin with".into()),
+        agent: agent.name(),
+        files,
+        note: (agent == Agent::Codex).then(|| {
+            "codex asks you to review and trust new hooks once: run /hooks in codex".into()
+        }),
         dry_run,
     })
 }
 
 pub fn uninstall(agent: Agent, dry_run: bool) -> Result<Change> {
+    let (hooks, skill) = agent.files()?;
     let mut files = vec![];
-    let (method, hooks_file) = match agent {
-        Agent::Claude => {
-            let dir = plugin_dir()?;
-            let rels = [
-                ".claude-plugin/plugin.json".to_string(),
-                "hooks/hooks.json".into(),
-                format!("skills/{}/SKILL.md", brand::DIR),
-                "SKILL.md".into(),
-            ];
-            for rel in rels {
-                let f = dir.join(rel);
-                if f.exists() && (dry_run || remove_file(&f, &dir)?) {
-                    files.push(f);
-                }
+    if let Some(before) = read_json(&hooks)? {
+        let after = merged(&hooks, before.clone(), agent, None)?;
+        if after != before {
+            if !dry_run {
+                write_json(&hooks, &after)?;
             }
-            ("plugin", settings_file()?)
+            files.push(hooks);
         }
-        Agent::Codex => {
-            let skill = codex_skill()?;
-            let top = skill.parent().expect("has a parent").to_path_buf();
-            if skill.exists() && (dry_run || remove_file(&skill, &top)?) {
-                files.push(skill);
-            }
-            ("hooks.json", codex_hooks()?)
+    }
+    if skill_is_ours(&skill) == Some(true) {
+        if !dry_run {
+            fs::remove_file(&skill).with_context(|| format!("removing {}", skill.display()))?;
+            // Our directory, if nothing else is in it.
+            let _ = fs::remove_dir(skill.parent().expect("has a parent"));
         }
-    };
-    if edit_hooks_file(&hooks_file, agent, None, dry_run)? {
-        files.push(hooks_file);
+        files.push(skill);
     }
     Ok(Change {
         agent: agent.name(),
-        method,
         files,
-        validated: None,
         note: None,
         dry_run,
     })
 }
 
-fn has_ours(path: &Path, agent: Agent) -> bool {
-    read_json(path).ok().flatten().is_some_and(|v| {
-        let mut stripped = v.clone();
-        strip(&mut stripped, agent);
-        stripped != v
-    })
-}
-
 pub fn status(agent: Agent) -> Result<Status> {
-    let (method, files): (Option<&'static str>, Vec<PathBuf>) = match agent {
-        Agent::Claude => {
-            let plugin = plugin_dir()?.join("hooks/hooks.json");
-            let settings = settings_file()?;
-            if has_ours(&plugin, agent) {
-                (Some("plugin"), vec![plugin_dir()?])
-            } else if has_ours(&settings, agent) {
-                (Some("settings"), vec![settings])
-            } else {
-                (None, vec![])
-            }
-        }
-        Agent::Codex => {
-            let hooks = codex_hooks()?;
-            if has_ours(&hooks, agent) {
-                (Some("hooks.json"), vec![hooks, codex_skill()?])
-            } else {
-                (None, vec![])
-            }
-        }
-    };
+    let (hooks, skill) = agent.files()?;
+    let has = read_json(&hooks).ok().flatten().is_some_and(|v| {
+        let mut s = v.clone();
+        strip(&mut s, agent);
+        s != v
+    });
     Ok(Status {
         agent: agent.name(),
-        installed: method.is_some(),
-        method,
-        files,
+        installed: has,
+        hooks: has.then_some(hooks),
+        skill: (skill_is_ours(&skill) == Some(true)).then_some(skill),
     })
 }
 
@@ -464,22 +341,23 @@ mod tests {
     }
 
     #[test]
-    fn strip_keeps_other_handlers() {
-        let mine = json!({"hooks": {"Stop": [{"matcher": "", "hooks": [
-            {"type": "command", "command": "say done"}]}]}});
-        let mut v = mine.clone();
-        let ours = handlers(Path::new("/bin/jig"), Agent::Claude).unwrap();
-        for (k, g) in ours["hooks"].as_object().unwrap() {
-            let slot = v["hooks"]
-                .as_object_mut()
-                .unwrap()
-                .entry(k.clone())
-                .or_insert(json!([]));
-            slot.as_array_mut()
-                .unwrap()
-                .extend(g.as_array().unwrap().clone());
-        }
-        strip(&mut v, Agent::Claude);
-        assert_eq!(v, mine);
+    fn strip_keeps_other_handlers_and_empty_groups() {
+        let p = Path::new("settings.json");
+        let mine = json!({"z": 1, "hooks": {
+            "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "say done"}]},
+                     {"hooks": []}],
+            "Notification": []}, "a": 2});
+        let with = merged(p, mine.clone(), Agent::Claude, Some(Path::new("/bin/jig"))).unwrap();
+        assert_ne!(with, mine);
+        let back = merged(p, with, Agent::Claude, None).unwrap();
+        assert_eq!(back, mine);
+        // Map equality ignores order, so compare the rendered text.
+        assert_eq!(back.to_string(), mine.to_string(), "key order is kept");
+    }
+
+    #[test]
+    fn skill_carries_the_marker() {
+        assert!(SKILL.lines().any(|l| l.starts_with(MARKER)));
+        assert!(SKILL.starts_with("---\nname: jig\ndescription: "));
     }
 }
