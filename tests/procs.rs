@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command as Std;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use assert_cmd::Command;
 use jig::procs;
@@ -67,9 +67,20 @@ impl Fx {
             format!("[sys]\nscan_roots = [{:?}]\n", root.to_str().unwrap()),
         )
         .unwrap();
-        // A fake dev tool: `node` is `sleep` under another name (a copy would be killed by
-        // macOS code signing, a symlink is not).
+        // A fake dev tool: `node N` waits N seconds. On macOS it is `sleep` under another name
+        // (a copy would be killed by code signing, a symlink is not); multi-call coreutils on
+        // Linux refuse to run under another name, so there a bash script waits on a fifo.
+        #[cfg(target_os = "macos")]
         std::os::unix::fs::symlink("/bin/sleep", base.join("node")).unwrap();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let fifo = std::ffi::CString::new(base.join("node.fifo").to_str().unwrap()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            let node = base.join("node");
+            fs::write(&node, "#!/bin/bash\nread -t \"$1\" <> \"$0.fifo\"\n").unwrap();
+            fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let fx = Fx { tmp, root };
         fx.fake("gh", "echo '[]'");
         fx.fake("lsof", r#"printf 'p1\nfcwd\nn%s\n' "$PWD""#);
@@ -399,6 +410,8 @@ fn wt_done_remove_without_a_remote_points_at_rm_force() {
     assert!(wt.exists());
 }
 
+// Starts the dev server "after the scan" with a fake lsof; Linux reads cwds from /proc.
+#[cfg(target_os = "macos")]
 #[test]
 fn reclaim_stops_dev_process_before_removing_a_worktree() {
     let fx = Fx::new();
@@ -408,7 +421,7 @@ fn reclaim_stops_dev_process_before_removing_a_worktree() {
         repo.join(".git/logs/HEAD"),
         repo.join(".git/worktrees/old/logs/HEAD"),
     ] {
-        let t = SystemTime::now() - Duration::from_secs(90 * 86_400);
+        let t = std::time::SystemTime::now() - Duration::from_secs(90 * 86_400);
         fs::File::open(&p).unwrap().set_modified(t).unwrap();
     }
     let node = fx.node_in(&wt);

@@ -518,9 +518,11 @@ fn cool_downs_survive_a_restart() {
     assert!(removes(&a).is_empty(), "{a:#?}");
 }
 
+#[cfg(target_os = "macos")]
 /// A process this test started, stopped when dropped.
 struct Spawned(u32);
 
+#[cfg(target_os = "macos")]
 impl Drop for Spawned {
     fn drop(&mut self) {
         if alive(self.0) {
@@ -530,6 +532,7 @@ impl Drop for Spawned {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn alive(pid: u32) -> bool {
     Std::new("/bin/ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -540,6 +543,7 @@ fn alive(pid: u32) -> bool {
         })
 }
 
+#[cfg(target_os = "macos")]
 /// A fake `node` (`sleep` under that name) running in `dir`, orphaned.
 fn orphan_node(fx: &Fx, dir: &Path) -> Spawned {
     let node = fx.base().join("node");
