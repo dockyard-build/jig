@@ -36,7 +36,8 @@ fn project_root_from_subdir() {
 #[test]
 fn trust_key_same_for_worktree() {
     let (tmp, root) = repo();
-    let wt = tmp.path().canonicalize().unwrap().join("wt");
+    // Not canonical: git on Windows can't take a `\\?\` path.
+    let wt = tmp.path().join("wt");
     git(&root, &["worktree", "add", "-q", wt.to_str().unwrap()]);
     let a = paths::project(&root).unwrap();
     let b = paths::project(&wt).unwrap();
