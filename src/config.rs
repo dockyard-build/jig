@@ -68,9 +68,28 @@ fn env_name(key: &str) -> String {
     )
 }
 
-/// Keys naming a program to run: read from the global layer only.
+/// Keys read from the global layer only: ones naming a program to run, and machine-wide
+/// placement (where worktrees go, which ports blocks use) a cloned repo must not steer.
 fn is_local_only(key: &str) -> bool {
-    key == "editor" || key.rsplit('.').next() == Some("cmd")
+    matches!(
+        key,
+        "editor" | "worktrees.dir" | "ports.base" | "ports.block_size"
+    ) || key.rsplit('.').next() == Some("cmd")
+}
+
+/// Every leaf key in `t`, dotted.
+fn leaf_keys(prefix: &str, t: &Table, out: &mut Vec<String>) {
+    for (k, v) in t {
+        let key = if prefix.is_empty() {
+            k.clone()
+        } else {
+            format!("{prefix}.{k}")
+        };
+        match v.as_table() {
+            Some(sub) => leaf_keys(&key, sub, out),
+            None => out.push(key),
+        }
+    }
 }
 
 fn split_key(key: &str) -> Result<Vec<&str>> {
@@ -136,13 +155,28 @@ impl Config {
         project: Option<PathBuf>,
         env: BTreeMap<String, String>,
     ) -> Result<Config> {
+        let project_table = project
+            .as_deref()
+            .map(read_table)
+            .transpose()?
+            .unwrap_or_default();
+        let mut keys = vec![];
+        leaf_keys("", &project_table, &mut keys);
+        keys.retain(|k| is_local_only(k));
+        if !keys.is_empty() {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                eprintln!(
+                    "warning: ignoring {} in {}: only your global config can set {}",
+                    keys.join(", "),
+                    brand::PROJECT_FILE,
+                    if keys.len() == 1 { "it" } else { "them" }
+                );
+            });
+        }
         Ok(Config {
             env,
-            project: project
-                .as_deref()
-                .map(read_table)
-                .transpose()?
-                .unwrap_or_default(),
+            project: project_table,
             global: read_table(&global)?,
         })
     }
@@ -281,7 +315,7 @@ pub fn set(scope: Scope, project: &Project, key: &str, value: &str) -> Result<()
     if scope == Scope::Project && is_local_only(key) {
         return Err(hint(
             anyhow!(
-                "`{key}` names a program and can't be set in a project {}",
+                "`{key}` is a personal setting and can't be set in a project {}",
                 brand::PROJECT_FILE
             ),
             format!(
@@ -416,6 +450,8 @@ mod tests {
         assert!(is_local_only("editor"));
         assert!(is_local_only("agent.claude.cmd"));
         assert!(!is_local_only("deploy.provider"));
+        assert!(is_local_only("worktrees.dir"));
+        assert!(is_local_only("ports.base") && is_local_only("ports.block_size"));
         assert_eq!(env_name("deploy.provider"), "JIG_DEPLOY_PROVIDER");
     }
 }

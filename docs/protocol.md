@@ -264,8 +264,11 @@ the answer is unusable) jig decides:
 
 ### How jig runs the agent
 
-- With `tmux` (3.0 or later) on `PATH`: a detached session `jig-<repo>-<name>` in the
-  worktree, environment passed with `-e`, output appended to the log with `pipe-pane`.
+- With `tmux` (2.1 or later) on `PATH`: a detached session `jig-<repo>-<name>`, started from
+  the worktree (jig runs the tmux client there rather than passing `-c`, which tmux would
+  format-expand), output appended to the log with `pipe-pane`. The environment is passed as
+  `env K=V … sh -c …` after `--` (not `-e`, which needs tmux 3.2). Every argument gets tmux's
+  `;` escaping, and sessions are always targeted exactly (`=name`).
   `jig agent attach <name>` attaches to it.
 - Without tmux: a detached process in its own process group, stdin closed, stdout and stderr
   appended to the log. `jig agent attach <name>` follows the log.
@@ -276,7 +279,9 @@ the answer is unusable) jig decides:
   `~/.local/state/jig/agents.json`, keyed by repo and name.
 - `jig agent stop` kills the tmux session or signals the process group (SIGTERM, then
   SIGKILL), but only while the pid still has the start time and command jig recorded at
-  launch; a pid the system has reused is never signalled.
+  launch; a pid the system has reused is never signalled. (If a tmux pane's command can't be
+  identified within a second of launch, that agent is stopped through its session only.)
+- `env` names returned by a provider must be `[A-Za-z_][A-Za-z0-9_]*`.
 - `jig agent review <name>` shows the diff stat against where the agent started and its
   uncommitted files. Running the project's checks there comes with `jig check`.
 

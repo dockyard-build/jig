@@ -106,13 +106,16 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
             dry_run,
         ),
         Action::Ls => ls(ctx, &project),
-        Action::Attach { name } => attach(&project, &name),
+        Action::Attach { name } => attach(ctx, &project, &name),
         Action::Logs {
             name,
             follow,
             lines,
         } => {
             let rec = agents::get(&project, &name)?;
+            if ctx.json && follow {
+                return Err(no_stream());
+            }
             let text = runtime::tail(&rec.log, lines)?;
             if ctx.json && !follow {
                 return emit(
@@ -344,16 +347,23 @@ fn new(
             task: task.to_string(),
             from: wt.from.clone(),
         };
-        agents::insert(project, &name, &rec)?;
+        if let Err(e) = agents::insert(project, &name, &rec) {
+            // Untracked, it could never be stopped later.
+            if let Err(e2) = runtime::stop(rec.session.as_deref(), rec.pid, rec.pid_id.as_deref()) {
+                eprintln!("warning: couldn't stop the agent: {e2:#}");
+            }
+            return Err(e);
+        }
         Ok((rec, block))
     })();
     let (rec, block) = match started {
         Ok(x) => x,
         Err(e) => {
-            // Nothing is running: don't leave a worktree and port block behind.
+            // Nothing is running: don't leave a worktree, port block or files behind.
             if let Err(e2) = worktree::remove_with(ctx, project, &branch, true, false, false) {
                 eprintln!("warning: couldn't remove {}: {e2:#}", wt.path.display());
             }
+            remove_files(project, &name);
             return Err(e);
         }
     };
@@ -462,8 +472,17 @@ fn ls(ctx: &Ctx, project: &Project) -> Result<()> {
     })
 }
 
-fn attach(project: &Project, name: &str) -> Result<()> {
+fn no_stream() -> anyhow::Error {
+    JigError::new("usage", "--json can't stream an agent's output")
+        .with_hint("drop --json, or use `agent logs <name>` without -f")
+        .into()
+}
+
+fn attach(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
     let rec = agents::get(project, name)?;
+    if ctx.json {
+        return Err(no_stream());
+    }
     if let Some(s) = &rec.session {
         if runtime::session_alive(s) {
             return runtime::attach(s);
@@ -554,6 +573,15 @@ fn merge(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
     )
 }
 
+/// The agent's log, exit code and prompt files.
+fn remove_files(project: &Project, name: &str) {
+    if let Ok(d) = agents::dir(project) {
+        for ext in ["log", "exit", "prompt"] {
+            let _ = std::fs::remove_file(d.join(format!("{name}.{ext}")));
+        }
+    }
+}
+
 fn rm(ctx: &Ctx, project: &Project, name: &str, force: bool, delete_branch: bool) -> Result<()> {
     if delete_branch && !force {
         return Err(JigError::new("usage", "--delete-branch needs --force").into());
@@ -603,11 +631,7 @@ fn rm(ctx: &Ctx, project: &Project, name: &str, force: bool, delete_branch: bool
         false
     };
     agents::remove(project, name)?;
-    if let Some(d) = rec.log.parent() {
-        for ext in ["log", "exit", "prompt"] {
-            let _ = std::fs::remove_file(d.join(format!("{name}.{ext}")));
-        }
-    }
+    remove_files(project, name);
     emit(
         ctx,
         &json!({ "removed": name, "branch": b, "branch_deleted": branch_deleted }),

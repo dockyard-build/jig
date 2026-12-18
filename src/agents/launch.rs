@@ -170,6 +170,18 @@ fn parse(name: &str, v: &Value) -> Result<Spec> {
             .ok_or_else(|| bad("`env` values must be strings"))?,
         _ => return Err(bad("`env` must be an object")),
     };
+    // Names reach `env NAME=value …`: anything else could be read as an option or command.
+    let ok_name = |k: &str| {
+        let mut c = k.chars();
+        c.next()
+            .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+            && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
+    };
+    if let Some((k, _)) = env.iter().find(|(k, _)| !ok_name(k)) {
+        return Err(bad(&format!(
+            "`{k}` is not a valid environment variable name"
+        )));
+    }
     let cwd = match &v["cwd"] {
         Value::Null => None,
         Value::String(s) => Some(PathBuf::from(s)),
@@ -210,5 +222,7 @@ mod tests {
         assert!(s.prompt_file);
         assert!(parse("x", &json!({"argv": "a"})).is_err());
         assert!(parse("x", &json!({"argv": ["a"], "env": {"K": 1}})).is_err());
+        assert!(parse("x", &json!({"argv": ["a"], "env": {"-i": "x"}})).is_err());
+        assert!(parse("x", &json!({"argv": ["a"], "env": {"A=B": "x"}})).is_err());
     }
 }

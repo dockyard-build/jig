@@ -37,20 +37,43 @@ fn wrapped(argv: &[String]) -> Vec<String> {
     v
 }
 
-fn tmux(args: &[&str]) -> Result<String> {
-    let out = Command::new("tmux")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .context("failed to run `tmux`")?;
+/// tmux splits its own command line at an argument ending in `;`; `\;` keeps a literal one.
+pub fn tmux_escape(arg: &str) -> String {
+    match arg.strip_suffix(';') {
+        Some(rest) => format!("{rest}\\;"),
+        None => arg.to_string(),
+    }
+}
+
+/// tmux format-expands some strings (`#(cmd)` runs a command, `%` is strftime): make `s` literal.
+fn format_literal(s: &str) -> String {
+    s.replace('#', "##").replace('%', "%%")
+}
+
+/// Run tmux from `cwd` (a new session starts in the client's directory).
+fn tmux_in(cwd: Option<&Path>, args: &[String]) -> Result<String> {
+    let mut cmd = Command::new("tmux");
+    cmd.args(args.iter().map(|a| tmux_escape(a)))
+        .stdin(Stdio::null());
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    let out = cmd.output().context("failed to run `tmux`")?;
     if !out.status.success() {
         bail!(
             "`tmux {}` failed: {}",
-            args.first().copied().unwrap_or(""),
+            args.first().map_or("", String::as_str),
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn tmux(args: &[&str]) -> Result<String> {
+    tmux_in(
+        None,
+        &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+    )
 }
 
 /// `=name` makes tmux match the session exactly (never `jig-x-fix-2` for `jig-x-fix`).
@@ -58,27 +81,15 @@ fn target(session: &str) -> String {
     format!("={session}")
 }
 
-/// The tmux argv for a new session. tmux 3.0+ runs a multi-argument command with execvp, so
-/// each argv element reaches the agent unchanged (no shell in between).
-pub fn tmux_new_args(
-    session: &str,
-    cwd: &Path,
-    env: &[(String, String)],
-    argv: &[String],
-) -> Vec<String> {
-    let mut a: Vec<String> = vec![
-        "new-session".into(),
-        "-d".into(),
-        "-s".into(),
-        session.into(),
-        "-c".into(),
-        cwd.to_string_lossy().into_owned(),
-    ];
-    for (k, v) in env {
-        a.push("-e".into());
-        a.push(format!("{k}={v}"));
-    }
-    a.push("--".into());
+/// The tmux argv for a new session (before `;` escaping). With more than one argument after
+/// `--`, tmux (2.0+) execs them directly, so each element reaches the agent unchanged. The
+/// environment goes through `env K=V…` rather than `-e` (which needs tmux 3.2), and the
+/// directory through the client's cwd rather than `-c` (which tmux format-expands).
+pub fn tmux_new_args(session: &str, env: &[(String, String)], argv: &[String]) -> Vec<String> {
+    let mut a: Vec<String> = ["new-session", "-d", "-s", session, "--", "env"]
+        .map(String::from)
+        .into();
+    a.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
     a.extend(wrapped(argv));
     a
 }
@@ -99,25 +110,39 @@ pub fn start(
     let mut env = env.to_vec();
     env.push((exit_env(), exit.to_string_lossy().into_owned()));
     if tmux_available() {
-        let args = tmux_new_args(session, cwd, &env, argv);
-        tmux(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        tmux_in(Some(cwd), &tmux_new_args(session, &env, argv))?;
         let t = target(session);
         // ponytail: output before pipe-pane attaches isn't logged; the session keeps it.
         let pipe = format!(
             "cat >> {}",
             shlex::try_quote(&log.to_string_lossy()).map_err(|e| anyhow!("{e}"))?
         );
-        tmux(&["pipe-pane", "-t", &t, "-o", &pipe])?;
+        tmux(&["pipe-pane", "-t", &t, "-o", &format_literal(&pipe)])?;
         let pid = tmux(&["display", "-p", "-t", &t, "#{pane_pid}"])
             .ok()
             .and_then(|s| s.parse().ok());
         return Ok(Started {
             session: Some(session.into()),
             pid,
-            pid_id: pid.and_then(identity),
+            pid_id: pid.and_then(pane_identity),
         });
     }
     detached(cwd, argv, &env, log)
+}
+
+/// The pane's identity once it has exec'd the wrapper (it briefly shows as tmux, then env).
+/// None if that doesn't happen within a second: the agent is then stopped via its session only.
+fn pane_identity(pid: u32) -> Option<String> {
+    for _ in 0..20 {
+        // `ps` shows the five-word start time, then the command.
+        if let Some(id) = identity(pid)
+            && id.split_whitespace().skip(5).take(2).eq(["sh", "-c"])
+        {
+            return Some(id);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    None
 }
 
 #[cfg(unix)]
@@ -309,25 +334,35 @@ mod tests {
         let task = "it's \"$(rm -rf /)\" `x`\nnext";
         let a = tmux_new_args(
             "jig-r-n",
-            Path::new("/w"),
             &[("PORT".into(), "4000".into())],
             &["claude".into(), task.into()],
         );
-        let at = a.iter().position(|x| x == "--").unwrap();
         assert_eq!(
-            &a[..at],
+            a,
             [
                 "new-session",
                 "-d",
                 "-s",
                 "jig-r-n",
+                "--",
+                "env",
+                "PORT=4000",
+                "sh",
                 "-c",
-                "/w",
-                "-e",
-                "PORT=4000"
+                WRAP,
+                "sh",
+                "claude",
+                task
             ]
         );
-        assert_eq!(&a[at + 1..], ["sh", "-c", WRAP, "sh", "claude", task]);
+    }
+
+    #[test]
+    fn escapes_for_tmux() {
+        assert_eq!(tmux_escape("a;"), "a\\;");
+        assert_eq!(tmux_escape("a\\;"), "a\\\\;");
+        assert_eq!(tmux_escape("a;b"), "a;b");
+        assert_eq!(format_literal("#(x) %H"), "##(x) %%H");
     }
 
     #[test]

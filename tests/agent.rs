@@ -81,7 +81,7 @@ impl Fx {
         git(&repo, &["commit", "-qm", "init"]);
         let bin = tmp.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        for p in ["git", "sh", "ps", "sleep"] {
+        for p in ["git", "sh", "ps", "sleep", "env"] {
             std::os::unix::fs::symlink(which(p), bin.join(p)).unwrap();
         }
         for a in ["claude", "codex", "aider"] {
@@ -95,23 +95,47 @@ impl Fx {
         Fx { tmp, repo, bin }
     }
 
+    /// A fake tmux that applies tmux's `;` / `\;` argument rule, logs the resulting argv,
+    /// runs a new session's command (from its own cwd, like a real client) and tracks its pid.
     fn with_tmux(&self) {
         let t = self.tmp.path().display();
         script(
             &self.bin.join("tmux"),
             &format!(
-                r#"{{ for a in "$@"; do printf '%s\037' "$a"; done; printf '\036'; }} >> "{t}/tmux.log"
+                r#"n=$#
+for a in "$@"; do
+  case "$a" in
+    *'\;') a="${{a%??}};" ;;
+    *';') echo "tmux: an argument ending in ; splits the command" >&2; exit 99 ;;
+  esac
+  set -- "$@" "$a"
+done
+shift $n
+{{ for a in "$@"; do printf '%s\037' "$a"; done; printf '\036'; }} >> "{t}/tmux.log"
 case "$1" in
 new-session)
-  shift; dir=.
+  shift; s=
   while [ "$1" != "--" ]; do
-    case "$1" in -c) dir=$2; shift 2;; -e) export "$2"; shift 2;; *) shift;; esac
+    case "$1" in -s) s=$2; shift 2;; -c|-e) echo "unexpected $1" >&2; exit 98;; *) shift;; esac
   done
   shift
-  (cd "$dir" && "$@") >/dev/null 2>&1 &
+  "$@" >/dev/null 2>&1 &
+  echo $! > "{t}/tmux-$s.pid"
   ;;
-display) echo 999999 ;;
-has-session) exit 1 ;;
+display|has-session|kill-session)
+  tg=; prev=; for a in "$@"; do [ "$prev" = "-t" ] && tg=$a; prev=$a; done
+  case "$tg" in =*) ;; *) echo "inexact target $tg" >&2; exit 97 ;; esac
+  pf="{t}/tmux-${{tg#=}}.pid"
+  [ -f "$pf" ] || exit 1
+  read pid < "$pf"
+  case "$1" in
+    display) echo "$pid" ;;
+    has-session) kill -0 "$pid" 2>/dev/null || exit 1 ;;
+    kill-session)
+      ps -A -o pid= -o ppid= | while read c p; do [ "$p" = "$pid" ] && kill "$c"; done
+      kill "$pid"; : > "$pf" ;;
+  esac
+  ;;
 esac
 exit 0"#
             ),
@@ -360,24 +384,20 @@ fn tmux_runtime_passes_the_task_verbatim() {
 
     let calls = fx.tmux_calls();
     let new = &calls[0];
-    let wt = fx.wt_dir("agent-tricky").canonicalize().unwrap();
-    assert_eq!(
-        &new[..6],
-        [
-            "new-session",
-            "-d",
-            "-s",
-            "jig-proj-tricky",
-            "-c",
-            wt.to_str().unwrap()
-        ]
-    );
+    let dash = new.iter().position(|a| a == "--").unwrap();
+    // No -c / -e: tmux format-expands -c, and -e needs tmux 3.2.
+    assert_eq!(&new[..dash], ["new-session", "-d", "-s", "jig-proj-tricky"]);
+    assert_eq!(new[dash + 1], "env");
     let port = format!("PORT={}", v["ports"]["base"]);
     assert!(new.contains(&port), "{new:?}");
     assert!(new.iter().any(|a| a.starts_with("JIG_EXIT_FILE=")));
-    let dash = new.iter().position(|a| a == "--").unwrap();
-    assert_eq!(&new[dash + 1..dash + 3], ["sh", "-c"]);
-    assert_eq!(&new[dash + 4..], ["sh", "claude", task]);
+    let sh = new.iter().position(|a| a == "sh").unwrap();
+    assert_eq!(new[sh + 1], "-c");
+    assert_eq!(&new[sh + 3..], ["sh", "claude", task]);
+    // The agent ran in the worktree although tmux got no -c.
+    let pwd = fs::read_to_string(fx.tmp.path().join("claude.pwd")).unwrap();
+    let wt = fx.wt_dir("agent-tricky").canonicalize().unwrap();
+    assert_eq!(Path::new(pwd.trim()).canonicalize().unwrap(), wt);
 
     let log = v["log"].as_str().unwrap();
     assert_eq!(
@@ -564,4 +584,108 @@ fn logs_prints_the_tail() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hello from claude\n");
+}
+
+#[test]
+fn tmux_arguments_ending_in_a_semicolon_survive() {
+    let fx = Fx::new(None);
+    fx.with_tmux();
+    for (i, task) in ["stop here;", "keep this\\;"].into_iter().enumerate() {
+        let name = format!("semi{i}");
+        let _ = fs::remove_file(fx.tmp.path().join("claude.args"));
+        fx.ok(&["agent", "new", task, "--auto", "--name", &name]);
+        assert_eq!(
+            fx.args_of("claude"),
+            ["-p", task, "--permission-mode", "acceptEdits"]
+        );
+    }
+}
+
+#[test]
+fn a_project_cannot_choose_where_worktrees_go() {
+    let fx = Fx::new(Some(
+        "[worktrees]\ndir = \"#(touch PWNED)\"\n[ports]\nbase = 1\n",
+    ));
+    fx.with_tmux();
+    let out = fx
+        .jig()
+        .args(["--json", "agent", "new", "x"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("ignoring") && err.contains("worktrees.dir"),
+        "{err}"
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let dir = fx.wt_dir("agent-x").canonicalize().unwrap();
+    assert_eq!(v["worktree"], dir.to_str().unwrap());
+    assert_ne!(v["ports"]["base"], 1);
+    let new = &fx.tmux_calls()[0];
+    let dash = new.iter().position(|a| a == "--").unwrap();
+    assert!(!new[..dash].iter().any(|a| a == "-c"), "{new:?}");
+    assert!(!new.iter().any(|a| a.contains("PWNED")), "{new:?}");
+    let pipe = &fx.tmux_calls()[1];
+    assert_eq!(pipe[0], "pipe-pane");
+}
+
+#[test]
+fn tmux_agents_stop_via_their_exact_session() {
+    let fx = Fx::new(None);
+    fx.with_tmux();
+    fake_agent(&fx.bin, fx.tmp.path(), "claude", "exec sleep 5");
+    let v = fx.ok(&["agent", "new", "long", "--name", "fix"]);
+    fx.args_of("claude");
+    let pid = v["pid"].as_u64().expect("pane pid recorded") as u32;
+    assert!(v["pid_id"].as_str().unwrap().contains("sh -c"), "{v}");
+    assert!(alive(pid));
+    assert_eq!(fx.ok(&["agent", "ls"])["agents"][0]["status"], "working");
+    assert_eq!(fx.ok(&["agent", "stop", "fix"])["stopped"], true);
+    assert!(!alive(pid));
+    let calls = fx.tmux_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c[..] == ["kill-session", "-t", "=jig-proj-fix"]),
+        "{calls:?}"
+    );
+    assert_eq!(fx.ok(&["agent", "stop", "fix"])["stopped"], false);
+}
+
+#[test]
+fn json_cannot_stream() {
+    let fx = Fx::new(None);
+    let v = fx.ok(&["agent", "new", "s"]);
+    wait_for(&exit_file(&v));
+    assert_eq!(fx.err(&["agent", "logs", "s", "-f"])["code"], "usage");
+    assert_eq!(fx.err(&["agent", "attach", "s"])["code"], "usage");
+    let out = fx
+        .jig()
+        .args(["--json", "agent", "logs", "s", "-f"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn a_failed_launch_leaves_nothing_behind() {
+    let fx = Fx::new(None);
+    fs::write(
+        fx.tmp.path().join("config.toml"),
+        "[providers.agent.bad]\nlaunch_supervised = [\"{{nope}}\"]\n",
+    )
+    .unwrap();
+    let e = fx.err(&["agent", "new", "x", "--agent", "bad"]);
+    assert_eq!(e["code"], "template_var");
+    assert!(!fx.has_branch("agent/x"));
+    assert!(!fx.wt_dir("agent-x").exists());
+    let ports: Value =
+        serde_json::from_str(&fs::read_to_string(fx.tmp.path().join("state/ports.json")).unwrap())
+            .unwrap();
+    assert!(ports.as_array().unwrap().is_empty(), "{ports}");
 }
