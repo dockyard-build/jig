@@ -131,20 +131,20 @@ pub fn start(
         return Ok(Started {
             session: Some(session.into()),
             pid,
-            pid_id: pid.and_then(pane_identity),
+            pid_id: pid.and_then(settled_identity),
         });
     }
     detached(cwd, argv, &env, log)
 }
 
-/// The pane's identity once it has exec'd the wrapper (it briefly shows as tmux, then env).
-/// None if that doesn't happen within a second: the agent is then stopped via its session only.
-fn pane_identity(pid: u32) -> Option<String> {
+/// The identity once the process runs the wrapper: a fresh child briefly shows as its parent
+/// (tmux), `env`, or `(sh)` mid-exec. None if it doesn't settle within a second; jig then never
+/// signals that pid (a tmux agent is still stopped through its session).
+fn settled_identity(pid: u32) -> Option<String> {
     for _ in 0..20 {
         // `ps` shows the five-word start time, then the command.
-        if let Some(id) = identity(pid)
-            && id.split_whitespace().skip(5).take(2).eq(["sh", "-c"])
-        {
+        let id = identity(pid)?; // gone already: nothing to stop
+        if id.split_whitespace().skip(5).take(2).eq(["sh", "-c"]) {
             return Some(id);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -177,7 +177,7 @@ fn detached(cwd: &Path, argv: &[String], env: &[(String, String)], log: &Path) -
     Ok(Started {
         session: None,
         pid: Some(pid),
-        pid_id: identity(pid),
+        pid_id: settled_identity(pid),
     })
 }
 

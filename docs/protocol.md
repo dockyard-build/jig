@@ -279,8 +279,10 @@ the answer is unusable) jig decides:
   `~/.local/state/jig/agents.json`, keyed by repo and name.
 - `jig agent stop` kills the tmux session or signals the process group (SIGTERM, then
   SIGKILL), but only while the pid still has the start time and command jig recorded at
-  launch; a pid the system has reused is never signalled. (If a tmux pane's command can't be
-  identified within a second of launch, that agent is stopped through its session only.)
+  launch; a pid the system has reused is never signalled. jig records that identity once the
+  process shows the `sh -c …` wrapper (up to a second after launch). If it never does, jig
+  never signals the pid: a tmux agent is still stopped through its session, a detached one has
+  to be stopped by hand.
 - `env` names returned by a provider must be `[A-Za-z_][A-Za-z0-9_]*`.
 - `jig agent review <name>` shows the diff stat against where the agent started and its
   uncommitted files. Running the project's checks there comes with `jig check`.
