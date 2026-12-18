@@ -1,0 +1,458 @@
+#![cfg(unix)]
+//! `jig reclaim`: temp roots, real git, fake `gh` and `lsof` on PATH. Never touches real repos.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command as Std;
+use std::time::{Duration, Instant, SystemTime};
+
+use assert_cmd::Command;
+use serde_json::Value;
+
+const OLD: &str = "2020-01-01T00:00:00Z";
+
+fn old(p: &Path) {
+    let t = SystemTime::now() - Duration::from_secs(90 * 86_400);
+    fs::File::open(p).unwrap().set_modified(t).unwrap();
+}
+
+/// Back-date a dir and its immediate children (what build-folder age looks at).
+fn old_tree(d: &Path) {
+    for e in fs::read_dir(d).unwrap().flatten() {
+        old(&e.path());
+    }
+    old(d);
+}
+
+struct Fx {
+    tmp: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Fx {
+    fn new() -> Fx {
+        Fx::with_root("work dir")
+    }
+
+    fn with_root(name: &str) -> Fx {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join(name);
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(base.join("bin")).unwrap();
+        fs::write(base.join("gitconfig"), "").unwrap();
+        let fx = Fx { tmp, root };
+        fx.roots(&[&fx.root]);
+        fx.fake("gh", "echo '[]'");
+        fx.fake("lsof", "true");
+        fx
+    }
+
+    fn base(&self) -> PathBuf {
+        self.tmp.path().canonicalize().unwrap()
+    }
+
+    fn roots(&self, roots: &[&Path]) {
+        let list: Vec<String> = roots
+            .iter()
+            .map(|r| format!("{:?}", r.to_str().unwrap()))
+            .collect();
+        fs::write(
+            self.base().join("config.toml"),
+            format!("[sys]\nscan_roots = [{}]\n", list.join(", ")),
+        )
+        .unwrap();
+    }
+
+    fn fake(&self, name: &str, body: &str) {
+        let p = self.base().join("bin").join(name);
+        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let out = Std::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", self.base().join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .env("GIT_AUTHOR_DATE", OLD)
+            .env("GIT_COMMITTER_DATE", OLD)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A repo under the root with an old first commit; with a remote unless `remote` is false.
+    fn repo(&self, name: &str, remote: bool, files: &[(&str, &str)]) -> PathBuf {
+        let r = self.root.join(name);
+        fs::create_dir_all(&r).unwrap();
+        self.git(&r, &["init", "-q", "-b", "main"]);
+        fs::write(
+            r.join(".gitignore"),
+            "node_modules\n.claude/\ntarget\n.env.local\n",
+        )
+        .unwrap();
+        for (f, body) in files {
+            let p = r.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        self.git(&r, &["add", "-A"]);
+        self.git(&r, &["commit", "-q", "-m", "init"]);
+        if remote {
+            let bare = self.base().join("remotes").join(format!("{name}.git"));
+            fs::create_dir_all(&bare).unwrap();
+            self.git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+            self.git(&r, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            self.git(&r, &["push", "-q", "-u", "origin", "main"]);
+            self.git(&r, &["remote", "set-head", "origin", "main"]);
+        }
+        r
+    }
+
+    /// A linked worktree at `<repo>/.claude/worktrees/<name>` on a new branch.
+    fn wt(&self, repo: &Path, name: &str) -> PathBuf {
+        let p = repo.join(".claude/worktrees").join(name);
+        self.git(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &format!("wt-{}", name.replace(' ', "-")),
+                p.to_str().unwrap(),
+            ],
+        );
+        p
+    }
+
+    /// Make every checkout of `repo` look untouched for 90 days (reflogs back-dated).
+    fn idle(&self, repo: &Path) {
+        old(&repo.join(".git/logs/HEAD"));
+        if let Ok(rd) = fs::read_dir(repo.join(".git/worktrees")) {
+            for e in rd.flatten() {
+                old(&e.path().join("logs/HEAD"));
+            }
+        }
+    }
+
+    fn jig(&self) -> Command {
+        let mut c = Command::cargo_bin("jig").unwrap();
+        let base = self.base();
+        c.current_dir(&base)
+            .env("JIG_STATE_DIR", base.join("state"))
+            .env("JIG_CONFIG", base.join("config.toml"))
+            .env("JIG_DATA_DIR", base.join("data"))
+            .env("GIT_CONFIG_GLOBAL", base.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", base.join("bin").display()),
+            )
+            .env_remove("JIG_CD_FILE");
+        c
+    }
+
+    fn report(&self) -> Value {
+        let out = self.jig().args(["--json", "reclaim"]).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+}
+
+fn items<'a>(r: &'a Value, kind: &str) -> Vec<&'a Value> {
+    r["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == kind)
+        .collect()
+}
+
+fn item<'a>(r: &'a Value, path: &Path) -> &'a Value {
+    r["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["path"] == path.to_str().unwrap())
+        .unwrap_or_else(|| panic!("no item {}: {r:#}", path.display()))
+}
+
+/// Every path under `d` (git's lock-free reads leave the tree exactly as it was).
+fn listing(d: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let mut stack = vec![d.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        for e in fs::read_dir(&p).unwrap().flatten() {
+            let path = e.path();
+            if e.file_type().unwrap().is_dir() {
+                stack.push(path.clone());
+            }
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn reclaim_reports_classes_without_deleting() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[("src/a.txt", "a")]);
+    let merged = fx.wt(&repo, "merged");
+    let dirty = fx.wt(&repo, "dirty");
+    fs::write(dirty.join("notes.txt"), "unsaved").unwrap();
+    let lonely = fx.repo("lonely", false, &[("x", "x")]);
+    let nowhere = fx.wt(&lonely, "nowhere");
+    fx.idle(&repo);
+    fx.idle(&lonely);
+
+    let before = listing(&fx.root);
+    let r = fx.report();
+    assert_eq!(listing(&fx.root), before, "the scan changed files");
+
+    assert_eq!(r["repos"], 2);
+    let m = item(&r, &merged);
+    assert_eq!(m["kind"], "worktree");
+    assert_eq!(m["class"], "safe", "{m:#}");
+    assert!(m["reason"].as_str().unwrap().contains("merged"));
+    assert_eq!(m["branch"], "wt-merged");
+    assert_eq!(m["repo"], repo.to_str().unwrap());
+    assert!(m["last_commit"].as_u64().unwrap() > 0);
+    let d = item(&r, &dirty);
+    assert_eq!(d["class"], "review", "{d:#}");
+    assert_eq!(d["dirty"], true);
+    // Review Focus 1: no remote → push state unknown → never safe.
+    let n = item(&r, &nowhere);
+    assert_eq!(n["class"], "review", "{n:#}");
+    assert!(n["unpushed"].is_null());
+
+    // The human report names every class and says what it excludes.
+    let out = fx.jig().arg("reclaim").output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("safe") && text.contains("review"), "{text}");
+    assert!(text.contains("wt-merged"), "{text}");
+    assert_eq!(listing(&fx.root), before);
+}
+
+#[test]
+fn reclaim_marks_a_worktree_with_a_live_cwd_as_keep() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "busy");
+    fx.idle(&repo);
+    fx.fake(
+        "lsof",
+        &format!("printf 'p42\\nfcwd\\nn{}/src\\n'", wt.display()),
+    );
+    let r = fx.report();
+    let w = item(&r, &wt);
+    assert_eq!(w["class"], "keep", "{w:#}");
+    assert_eq!(w["in_use"], true);
+}
+
+#[test]
+fn reclaim_survives_a_hanging_gh() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "merged");
+    fx.idle(&repo);
+    fx.fake("gh", "exec sleep 30");
+    let t = Instant::now();
+    let out = fx
+        .jig()
+        .env("JIG_GH_TIMEOUT_MS", "300")
+        .args(["--json", "reclaim"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let w = item(&r, &wt);
+    assert!(w["pr"].is_null());
+    assert_eq!(w["class"], "safe", "{w:#}");
+}
+
+#[test]
+fn reclaim_reads_pr_state_from_gh() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "feature");
+    fs::write(wt.join("f.txt"), "f").unwrap();
+    fx.git(&wt, &["add", "-A"]);
+    fx.git(&wt, &["commit", "-q", "-m", "feature"]);
+    fx.git(&wt, &["push", "-q", "-u", "origin", "wt-feature"]);
+    fx.idle(&repo);
+    // Pushed but not merged into main: review, until gh says the PR is closed.
+    assert_eq!(item(&fx.report(), &wt)["class"], "review");
+    fx.fake(
+        "gh",
+        r#"echo '[{"headRefName":"wt-feature","state":"CLOSED","headRefOid":"x"}]'"#,
+    );
+    let r = fx.report();
+    let w = item(&r, &wt);
+    assert_eq!(w["pr"], "closed");
+    assert_eq!(w["class"], "safe", "{w:#}");
+}
+
+#[test]
+fn reclaim_handles_spaces_and_symlinked_root() {
+    let fx = Fx::with_root("real work");
+    let link = fx.base().join("link");
+    std::os::unix::fs::symlink(&fx.root, &link).unwrap();
+    fx.roots(&[&link, &fx.root]); // the same tree twice, once through a symlink
+    let repo = fx.repo("my repo", true, &[("package.json", "{}")]);
+    let wt = fx.wt(&repo, "wt one");
+    for d in [&repo, &wt] {
+        fs::create_dir_all(d.join("node_modules/pkg")).unwrap();
+        fs::write(d.join("node_modules/pkg/index.js"), "x").unwrap();
+    }
+    fx.idle(&repo);
+
+    let r = fx.report();
+    assert_eq!(r["repos"], 1, "{r:#}");
+    let wts = items(&r, "worktree");
+    assert_eq!(wts.len(), 1, "{r:#}");
+    assert_eq!(wts[0]["path"], wt.to_str().unwrap());
+    assert_eq!(wts[0]["repo"], repo.to_str().unwrap());
+    let builds = items(&r, "build");
+    assert_eq!(builds.len(), 2, "{r:#}");
+    // The nested worktree owns its own node_modules; the main checkout owns the other.
+    assert_eq!(
+        item(&r, &wt.join("node_modules"))["owner"],
+        wt.to_str().unwrap()
+    );
+    assert_eq!(
+        item(&r, &repo.join("node_modules"))["owner"],
+        repo.to_str().unwrap()
+    );
+}
+
+#[test]
+fn tracked_dist_is_not_build_output() {
+    let fx = Fx::new();
+    let repo = fx.repo(
+        "lib",
+        true,
+        &[
+            ("dist/index.js", "shipped"),
+            ("Cargo.toml", ""),
+            ("package.json", "{}"),
+        ],
+    );
+    fs::create_dir_all(repo.join("target/debug")).unwrap();
+    fs::write(repo.join("target/debug/bin"), "x").unwrap();
+    fs::create_dir_all(repo.join("pkg/dist")).unwrap(); // untracked but not ignored: source
+    fs::write(repo.join("pkg/dist/a.js"), "x").unwrap();
+    old_tree(&repo.join("target"));
+    fx.idle(&repo);
+
+    let r = fx.report();
+    let paths: Vec<&str> = items(&r, "build")
+        .iter()
+        .map(|i| i["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec![repo.join("target").to_str().unwrap()], "{r:#}");
+    assert_eq!(item(&r, &repo.join("target"))["class"], "safe");
+}
+
+#[test]
+fn node_modules_in_pnpm_tree_is_shared() {
+    let fx = Fx::new();
+    let repo = fx.repo("web", true, &[("package.json", "{}")]);
+    fs::create_dir_all(repo.join("node_modules/.pnpm/react@19/node_modules/react")).unwrap();
+    fs::write(
+        repo.join("node_modules/.pnpm/react@19/node_modules/react/index.js"),
+        "x".repeat(10_000),
+    )
+    .unwrap();
+    fs::create_dir_all(repo.join(".next/cache")).unwrap();
+    fs::write(repo.join(".next/cache/a"), "x".repeat(10_000)).unwrap();
+    fx.idle(&repo);
+
+    let r = fx.report();
+    let nm = item(&r, &repo.join("node_modules"));
+    assert_eq!(nm["shared"], true, "{nm:#}");
+    assert_eq!(nm["reclaimable"], 0);
+    assert!(nm["size"].as_u64().unwrap() > 0);
+    let next = item(&r, &repo.join(".next"));
+    assert_eq!(next["shared"], false);
+    assert_eq!(next["reclaimable"], next["size"]);
+}
+
+#[test]
+fn ignored_env_not_in_main_is_review() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let differs = fx.wt(&repo, "differs");
+    let same = fx.wt(&repo, "same");
+    fs::write(differs.join(".env.local"), "SECRET=only-here").unwrap();
+    fs::write(repo.join(".env.local"), "SECRET=main").unwrap();
+    fs::write(same.join(".env.local"), "SECRET=main").unwrap();
+    fx.idle(&repo);
+
+    let r = fx.report();
+    let d = item(&r, &differs);
+    assert_eq!(d["class"], "review", "{d:#}");
+    assert!(
+        d["reason"].as_str().unwrap().contains(".env.local"),
+        "{d:#}"
+    );
+    assert_eq!(item(&r, &same)["class"], "safe");
+}
+
+#[test]
+fn stale_registrations_are_listed() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "gone");
+    fs::remove_dir_all(&wt).unwrap();
+    let r = fx.report();
+    let s = items(&r, "stale_registration");
+    assert_eq!(s.len(), 1, "{r:#}");
+    assert_eq!(s[0]["path"], wt.to_str().unwrap());
+}
+
+#[test]
+fn json_is_one_document() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    fx.wt(&repo, "a");
+    let out = fx.jig().args(["--json", "reclaim"]).output().unwrap();
+    assert!(out.status.success());
+    let mut docs = serde_json::Deserializer::from_slice(&out.stdout).into_iter::<Value>();
+    let doc = docs.next().unwrap().unwrap();
+    assert!(docs.next().is_none(), "more than one JSON document");
+    for k in [
+        "roots",
+        "idle_days",
+        "repos",
+        "seconds",
+        "items",
+        "findings",
+    ] {
+        assert!(doc.get(k).is_some(), "missing {k}: {doc:#}");
+    }
+    assert_eq!(doc["idle_days"], 14);
+}

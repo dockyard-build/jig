@@ -139,7 +139,9 @@ The write tools `save`, `wt_new` and `agent_new` appear only with `mcp.allow_wri
 - only under `sys.scan_roots` (default `~`, set in your global config only; a cloned repo cannot widen it), skipping `Library`, `Applications` and hidden directories;
 - only a real directory with the exact name (never a symlink, never a path that resolves elsewhere), next to a `package.json` (`node_modules`, `.next`) or `Cargo.toml` (`target`);
 - never across a mount point;
-- only if nothing inside was touched for `sys.stale_days` (default 30), and not touched since the scan.
+- only if nothing inside was touched for `sys.stale_days` (default 14), and not touched since the scan.
+
+`jig reclaim` reports what agent worktrees and build output (`node_modules`, `.next`, `.turbo`, `.vercel/output`, and git-ignored `dist`/`target`) under `sys.scan_roots` take up, sorted by what removing them would really free. Each worktree is `keep` (a process has its cwd there, or it was active within `sys.stale_days`), `review` (uncommitted changes, unpushed or unknown-pushed commits, ignored files the main checkout doesn't have, or pushed but not merged) or `safe` (clean, everything pushed, idle, and merged, its remote branch gone or its PR merged or closed). `node_modules` installed by pnpm or bun count as 0 reclaimable: they share disk blocks with the package store. The report is read-only; `--only worktrees|builds` narrows it.
 
 Orphaned worktree entries are only jig's records of directories that are already gone. Dead agent entries are only the state records of agents that are no longer running, with their log files under jig's own state directory; an agent that is running again is skipped.
 

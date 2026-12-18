@@ -37,7 +37,7 @@
         "stale_days": {
           "type": "integer",
           "minimum": 0,
-          "description": "Only list dirs untouched for this many days (default 30). Global file only."
+          "description": "Only list dirs untouched for this many days (default 14). Also the idle window for `jig reclaim`. Global file only."
         }
       }
     },

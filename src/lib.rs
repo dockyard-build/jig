@@ -12,6 +12,7 @@ pub mod paths;
 pub mod plugins;
 pub mod ports;
 pub mod providers;
+pub mod reclaim;
 pub mod state;
 pub mod toolchain;
 pub mod trust;

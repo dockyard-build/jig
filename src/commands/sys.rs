@@ -66,10 +66,10 @@ impl KindArg {
     }
 }
 
-struct Settings {
-    roots: Vec<PathBuf>,
-    depth: usize,
-    stale_days: u64,
+pub(crate) struct Settings {
+    pub(crate) roots: Vec<PathBuf>,
+    pub(crate) depth: usize,
+    pub(crate) stale_days: u64,
 }
 
 fn number(cfg: &Config, key: &str, default: u64) -> Result<u64> {
@@ -85,7 +85,7 @@ fn number(cfg: &Config, key: &str, default: u64) -> Result<u64> {
     }
 }
 
-fn settings(cfg: &Config) -> Result<Settings> {
+pub(crate) fn settings(cfg: &Config) -> Result<Settings> {
     use toml::Value as V;
     // Global layer only: this decides where `sys clean` may delete.
     let raw: Vec<String> = match cfg.get_global("sys.scan_roots") {
@@ -123,7 +123,7 @@ fn settings(cfg: &Config) -> Result<Settings> {
     Ok(Settings {
         roots,
         depth: number(cfg, "sys.scan_depth", 6)? as usize,
-        stale_days: number(cfg, "sys.stale_days", 30)?,
+        stale_days: number(cfg, "sys.stale_days", 14)?,
     })
 }
 

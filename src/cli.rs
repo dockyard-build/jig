@@ -9,7 +9,8 @@ use clap_complete::{Shell, generate};
 
 use crate::commands::{
     agent, branch, clean, clone, config, deploy, doctor, env, gh, home, install, mcp, open, perf,
-    plugin, ports, provider, save, shell, start, status, sync, sys, tasks, trust, upgrade, wt,
+    plugin, ports, provider, reclaim, save, shell, start, status, sync, sys, tasks, trust, upgrade,
+    wt,
 };
 
 #[derive(Parser)]
@@ -133,6 +134,9 @@ pub enum Commands {
 
     /// Show disk, memory, CPU, top processes and stale dev clutter; `sys clean` frees it
     Sys(sys::Opts),
+
+    /// Report agent worktrees and build output that could be removed (read-only)
+    Reclaim(reclaim::Opts),
 
     /// Run the project's dev command with this worktree's ports (`run`, else `dev`/`start`, cargo, go, make)
     Run(tasks::Opts),
@@ -275,6 +279,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::Plugin { action } => plugin::run(ctx, action),
         Commands::Install(o) => install::run(ctx, o),
         Commands::Sys(o) => sys::run(ctx, o),
+        Commands::Reclaim(o) => reclaim::run(ctx, o),
         Commands::Status => status::run(ctx),
         Commands::Save(o) => save::run(ctx, o),
         Commands::Sync(o) => sync::sync(ctx, o),

@@ -66,22 +66,22 @@ pub struct Scan {
 }
 
 #[cfg(unix)]
-fn dev(m: &fs::Metadata) -> u64 {
+pub(crate) fn dev(m: &fs::Metadata) -> u64 {
     std::os::unix::fs::MetadataExt::dev(m)
 }
 #[cfg(not(unix))]
-fn dev(_: &fs::Metadata) -> u64 {
+pub(crate) fn dev(_: &fs::Metadata) -> u64 {
     0
 }
 
-fn age_days(newest: SystemTime) -> u64 {
+pub(crate) fn age_days(newest: SystemTime) -> u64 {
     SystemTime::now()
         .duration_since(newest)
         .map_or(0, |d| d.as_secs() / 86_400)
 }
 
 /// Newest mtime among the dir and its immediate children.
-fn newest(dir: &Path) -> Option<SystemTime> {
+pub(crate) fn newest(dir: &Path) -> Option<SystemTime> {
     let mut t = fs::symlink_metadata(dir).ok()?.modified().ok()?;
     for e in fs::read_dir(dir).ok()?.flatten() {
         if let Ok(m) = e.path().symlink_metadata().and_then(|m| m.modified()) {
@@ -169,21 +169,12 @@ impl Walk {
     }
 }
 
-/// Scan `roots` (to `depth` levels) for clutter untouched for `stale_days`.
-pub fn scan(roots: &[PathBuf], depth: usize, stale_days: u64) -> Scan {
-    let mut w = Walk {
-        depth,
-        stale_days,
-        deadline: Instant::now() + BUDGET,
-        partial: false,
-        items: vec![],
-    };
-    let mut out = Scan::default();
+/// The roots that may be scanned: canonical, existing dirs, deduplicated, never `/` or the
+/// directory holding home (too broad a root, warned about on stderr).
+pub(crate) fn usable_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
     for root in roots {
         let Ok(root) = root.canonicalize() else {
-            continue;
-        };
-        let Ok(m) = fs::metadata(&root) else {
             continue;
         };
         if root.parent().is_none()
@@ -194,10 +185,29 @@ pub fn scan(roots: &[PathBuf], depth: usize, stale_days: u64) -> Scan {
             eprintln!("warning: not scanning {}: too broad a root", root.display());
             continue;
         }
-        if m.is_dir() {
-            w.dir(&root, dev(&m), 1);
-            out.roots.push(root);
+        if root.is_dir() && !out.contains(&root) {
+            out.push(root);
         }
+    }
+    out
+}
+
+/// Scan `roots` (to `depth` levels) for clutter untouched for `stale_days`.
+pub fn scan(roots: &[PathBuf], depth: usize, stale_days: u64) -> Scan {
+    let mut w = Walk {
+        depth,
+        stale_days,
+        deadline: Instant::now() + BUDGET,
+        partial: false,
+        items: vec![],
+    };
+    let mut out = Scan::default();
+    for root in usable_roots(roots) {
+        let Ok(m) = fs::metadata(&root) else {
+            continue;
+        };
+        w.dir(&root, dev(&m), 1);
+        out.roots.push(root);
     }
     w.items.sort_by(|a, b| a.path.cmp(&b.path));
     w.items.dedup_by(|a, b| a.path == b.path); // overlapping roots

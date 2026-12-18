@@ -101,7 +101,7 @@ pub fn run(ctx: &Ctx, dry_run: bool) -> Result<()> {
 
 /// Does git track `path` (a file, or anything under a dir)? Asked per path, case-insensitively,
 /// so a tracked `Build/` on a case-insensitive disk still counts and no symlink is resolved.
-fn is_tracked(root: &Path, path: &Path) -> Result<bool> {
+pub(crate) fn is_tracked(root: &Path, path: &Path) -> Result<bool> {
     let Ok(rel) = path.strip_prefix(root) else {
         return Ok(true); // not ours to judge: keep it
     };
