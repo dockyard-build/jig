@@ -143,3 +143,70 @@ fn clean_refuses_outside_a_repo_and_spares_tracked_and_implausible_dirs() {
     assert!(!repo.join("build").exists() && repo.join("dist/keep.js").exists());
     assert!(repo.join("target").exists());
 }
+
+#[test]
+fn json_usage_errors_are_one_error_document() {
+    for args in [
+        &["--json", "config"][..],
+        &["--json", "--bogus"],
+        &["--json", "wt", "new"],
+    ] {
+        let out = jig().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let v = json_of(&out);
+        assert_eq!(v["error"]["code"], "usage", "{args:?}");
+        assert!(v["error"]["message"].as_str().unwrap().len() > 3);
+    }
+    // --help still prints help.
+    jig().args(["--json", "--help"]).assert().success();
+}
+
+#[test]
+fn mkcd_emits_the_dir_under_json() {
+    let d = tempfile::tempdir().unwrap();
+    let out = jig()
+        .current_dir(d.path())
+        .env_remove("JIG_CD_FILE")
+        .args(["--json", "mkcd", "a/b"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let v = json_of(&out);
+    assert_eq!(
+        v["dir"].as_str().unwrap(),
+        d.path()
+            .canonicalize()
+            .unwrap()
+            .join("a/b")
+            .to_str()
+            .unwrap()
+    );
+}
+
+#[test]
+fn clone_emits_the_dir_under_json() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("src-repo");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("a.txt"), "a").unwrap();
+    git_in(&src, &["init", "-q"]);
+    git_in(&src, &["add", "."]);
+    git_in(&src, &["commit", "-qm", "init"]);
+    let out = jig()
+        .current_dir(d.path())
+        .env_remove("JIG_CD_FILE")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["--json", "clone"])
+        .arg(&src)
+        .arg("copy")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_of(&out);
+    assert!(v["dir"].as_str().unwrap().ends_with("/copy"));
+    assert!(d.path().join("copy/a.txt").exists());
+}

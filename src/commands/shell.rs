@@ -1,5 +1,5 @@
 //! Shell integration: a child process can't change its parent shell's directory, so
-//! `jig init <shell>` prints a wrapper function. The wrapper points $@CD@ at a
+//! `jig init <shell>` prints a wrapper function. The wrapper points `$JIG_CD_FILE` at a
 //! temp file; commands that want to cd write the target path there and the wrapper cds.
 
 use std::path::Path;
@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use clap::ValueEnum;
 
 use crate::brand;
-use crate::output::Ctx;
+use crate::output::{Ctx, emit};
 
 fn cd_env() -> String {
     format!("{}CD_FILE", brand::ENV_PREFIX)
@@ -78,8 +78,10 @@ pub fn cd_into(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn mkcd(_ctx: &Ctx, dir: &Path) -> Result<()> {
+pub fn mkcd(ctx: &Ctx, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let abs = dir.canonicalize()?;
+    emit(ctx, &serde_json::json!({ "dir": abs }), String::new)?;
     cd_into(dir)
 }
 

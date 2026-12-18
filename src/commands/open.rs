@@ -4,10 +4,10 @@ use std::process::Command;
 use anyhow::{Result, bail};
 
 use crate::config::{self, Config};
-use crate::output::Ctx;
-use crate::util::run_cmd;
+use crate::output::{Ctx, emit};
+use crate::util::run_cmd_err;
 
-pub fn run(_ctx: &Ctx, path: &Path) -> Result<()> {
+pub fn run(ctx: &Ctx, path: &Path) -> Result<()> {
     if !path.exists() {
         bail!("{} does not exist", path.display());
     }
@@ -18,5 +18,10 @@ pub fn run(_ctx: &Ctx, path: &Path) -> Result<()> {
     let Some(bin) = words.next() else {
         bail!("editor is empty")
     };
-    run_cmd(Command::new(bin).args(words).arg(path))
+    run_cmd_err(Command::new(bin).args(words).arg(path))?;
+    emit(
+        ctx,
+        &serde_json::json!({ "opened": path.canonicalize()? }),
+        String::new,
+    )
 }

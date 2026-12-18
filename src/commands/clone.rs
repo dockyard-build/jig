@@ -2,13 +2,14 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use anyhow::{Result, bail};
+use serde_json::json;
 
 use super::shell;
-use crate::detect::{self, StackKind};
-use crate::output::Ctx;
-use crate::util::run_cmd;
+use crate::output::{Ctx, emit};
+use crate::util::run_cmd_err;
+use crate::worktree::detected_install;
 
-pub fn run(_ctx: &Ctx, repo: &str, dir: Option<PathBuf>, no_install: bool) -> Result<()> {
+pub fn run(ctx: &Ctx, repo: &str, dir: Option<PathBuf>, no_install: bool) -> Result<()> {
     let target = match dir {
         Some(d) => d,
         None => PathBuf::from(repo_dir_name(repo)?),
@@ -18,35 +19,25 @@ pub fn run(_ctx: &Ctx, repo: &str, dir: Option<PathBuf>, no_install: bool) -> Re
     }
 
     eprintln!("Cloning {repo} into {}...", target.display());
-    run_cmd(
+    run_cmd_err(
         Command::new("git")
             .arg("clone")
             .arg("--")
             .arg(repo)
             .arg(&target),
     )?;
-    shell::cd_into(&target)?;
-
-    if no_install {
-        return Ok(());
-    }
-    let stack = match detect::detect(&target) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("warning: skipping dependency install: {e:#}");
-            return Ok(());
-        }
-    };
-    match (stack.kind, stack.package_manager) {
-        (StackKind::Node, Some(pm)) => {
-            eprintln!("Installing dependencies with {pm}...");
-            run_cmd(Command::new(pm).arg("install").current_dir(&target))
-        }
-        _ => {
-            eprintln!("No package.json, skipping dependency install");
-            Ok(())
+    if !no_install {
+        match detected_install(&target) {
+            Some(argv) => {
+                eprintln!("Running `{}`...", argv.join(" "));
+                run_cmd_err(Command::new(&argv[0]).args(&argv[1..]).current_dir(&target))?;
+            }
+            None => eprintln!("No dependencies to install"),
         }
     }
+    let abs = target.canonicalize()?;
+    emit(ctx, &json!({ "dir": abs }), String::new)?;
+    shell::cd_into(&target)
 }
 
 /// Directory name git clone would use: last path segment, minus a trailing `/` and `.git`.
