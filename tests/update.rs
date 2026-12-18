@@ -1,0 +1,218 @@
+#![cfg(unix)]
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use assert_cmd::Command;
+
+/// Serves `body` to every request on a local port; returns the URL and the raw requests seen.
+fn server(body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/latest", l.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(vec![]));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (url, seen)
+}
+
+/// `jig config path` with the update check forced on (test-only JIG_FORCE_UPDATE_CHECK).
+fn jig(dir: &Path, url: &str) -> Command {
+    let mut c = Command::cargo_bin("jig").unwrap();
+    c.current_dir(dir)
+        .env("JIG_STATE_DIR", dir.join("state"))
+        .env("JIG_CONFIG", dir.join("c.toml"))
+        .env("JIG_UPDATE_URL", url)
+        .env("JIG_FORCE_UPDATE_CHECK", "1")
+        .env_remove("CI")
+        .env_remove("JIG_NO_UPDATE_CHECK")
+        .args(["config", "path"]);
+    c
+}
+
+const NOTICE: &str = "jig 99.0.0 is available";
+
+#[test]
+fn notice_when_newer_then_throttled_for_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, seen) = server(r#"{"tag_name":"v99.0.0"}"#);
+    jig(dir.path(), &url)
+        .assert()
+        .success()
+        .stderr(predicates::str::contains(NOTICE));
+    {
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let lower = reqs[0].to_lowercase();
+        assert!(lower.contains(&format!("user-agent: jig/{}", env!("CARGO_PKG_VERSION"))));
+        assert!(!lower.contains("authorization"));
+    }
+    jig(dir.path(), &url)
+        .assert()
+        .success()
+        .stderr(predicates::str::contains(NOTICE).not());
+    assert_eq!(seen.lock().unwrap().len(), 1, "second run made a request");
+}
+
+#[test]
+fn no_notice_when_not_newer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, seen) = server(r#"{"tag_name":"v0.0.1"}"#);
+    jig(dir.path(), &url)
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("available").not());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn silent_under_json_opt_out_and_ci() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, seen) = server(r#"{"tag_name":"v99.0.0"}"#);
+    jig(dir.path(), &url)
+        .arg("--json")
+        .assert()
+        .success()
+        .stderr("");
+    jig(dir.path(), &url)
+        .env("JIG_NO_UPDATE_CHECK", "1")
+        .assert()
+        .success()
+        .stderr("");
+    jig(dir.path(), &url)
+        .env("CI", "true")
+        .assert()
+        .success()
+        .stderr("");
+    assert_eq!(seen.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn unreachable_server_is_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    jig(dir.path(), "http://127.0.0.1:1/x")
+        .assert()
+        .success()
+        .stderr("");
+}
+
+use predicates::prelude::PredicateBooleanExt;
+
+// ---- upgrade --self -------------------------------------------------------------------------
+
+/// A fake executable named `name` in `bin` that appends its argv to `log`; `--prefix` answers `prefix`.
+fn fake(bin: &Path, name: &str, log: &Path, prefix: &str) {
+    fs::create_dir_all(bin).unwrap();
+    let p = bin.join(name);
+    fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\n[ \"$1\" = --prefix ] && echo '{prefix}'\nexit 0\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn upgrade(dir: &Path, exe: &Path, args: &[&str], path: &Path) -> Command {
+    let mut c = Command::new(exe);
+    c.current_dir(dir)
+        .env("PATH", format!("{}:/usr/bin:/bin", path.display()))
+        .env("JIG_STATE_DIR", dir.join("state"))
+        .env("JIG_NO_UPDATE_CHECK", "1")
+        .env("CARGO_HOME", dir.join("nocargo"))
+        .args(["upgrade", "--self"])
+        .args(args);
+    c
+}
+
+#[test]
+fn upgrade_via_brew_runs_brew() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_jig"));
+    let (bin, log) = (dir.path().join("fakebin"), dir.path().join("log"));
+    fake(&bin, "brew", &log, exe.parent().unwrap().to_str().unwrap());
+    upgrade(dir.path(), exe, &["--dry-run"], &bin)
+        .assert()
+        .success()
+        .stdout("brew upgrade sneddonisaac/tap/jig\n");
+    assert!(!fs::read_to_string(&log).unwrap().contains("upgrade"));
+    upgrade(dir.path(), exe, &[], &bin)
+        .assert()
+        .success()
+        .stderr(predicates::str::contains(
+            "brew upgrade sneddonisaac/tap/jig",
+        ));
+    assert!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("upgrade sneddonisaac/tap/jig")
+    );
+}
+
+#[test]
+fn upgrade_via_cargo_home_bin_runs_cargo() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("cargohome");
+    fs::create_dir_all(home.join("bin")).unwrap();
+    let exe = home.join("bin/jig");
+    fs::copy(env!("CARGO_BIN_EXE_jig"), &exe).unwrap();
+    let (bin, log) = (dir.path().join("fakebin"), dir.path().join("log"));
+    fake(&bin, "cargo", &log, "");
+    upgrade(dir.path(), &exe, &["--json", "--dry-run"], &bin)
+        .env("CARGO_HOME", &home)
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(
+            "cargo install --locked --git https://github.com/sneddonisaac/thunk jig-cli",
+        ));
+    upgrade(dir.path(), &exe, &[], &bin)
+        .env("CARGO_HOME", &home)
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(&log).unwrap().trim(),
+        "install --locked --git https://github.com/sneddonisaac/thunk jig-cli"
+    );
+}
+
+#[test]
+fn upgrade_elsewhere_prints_releases_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_jig"));
+    let empty = dir.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    upgrade(dir.path(), exe, &[], &empty)
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(
+            "https://github.com/sneddonisaac/thunk/releases",
+        ));
+}
+
+#[test]
+fn upgrade_without_self_is_usage_error() {
+    Command::cargo_bin("jig")
+        .unwrap()
+        .arg("upgrade")
+        .assert()
+        .code(2);
+}

@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches};
-use jig::cli::{self, Cli};
+use jig::cli::{self, Cli, Commands};
 use jig::output::report_error;
 
 fn main() -> ExitCode {
@@ -26,8 +26,16 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(ctx.color)
         .init();
-    match cli::run(cli) {
+    // The stdio server owns stdout and stderr protocol traffic; never add a notice there.
+    let pending = if matches!(cli.command, Some(Commands::Mcp)) {
+        None
+    } else {
+        jig::update::start(&ctx)
+    };
+    let code = match cli::run(cli) {
         Ok(code) => code,
         Err(e) => report_error(&ctx, &e),
-    }
+    };
+    jig::update::finish(pending);
+    code
 }

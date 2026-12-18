@@ -8,8 +8,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    agent, branch, clean, clone, config, deploy, doctor, env, gh, install, mcp, open, perf, plugin,
-    ports, provider, save, shell, start, status, sync, sys, tasks, trust, wt,
+    agent, branch, clean, clone, config, deploy, doctor, env, gh, home, install, mcp, open, perf,
+    plugin, ports, provider, save, shell, start, status, sync, sys, tasks, trust, upgrade, wt,
 };
 
 #[derive(Parser)]
@@ -25,8 +25,9 @@ pub struct Cli {
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     pub verbose: u8,
 
+    /// With no command: show where you are (project, branch, agents, ports) and this help
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -193,6 +194,9 @@ pub enum Commands {
         target: Option<String>,
     },
 
+    /// Upgrade jig with whatever installed it (brew or cargo)
+    Upgrade(upgrade::Opts),
+
     /// Serve jig's commands to MCP clients over stdio
     ///
     /// Tools: status, wt_ls, agent_ls, ports, doctor, sys (read-only). With
@@ -214,9 +218,9 @@ impl Cli {
     /// Global flags as a context; the legacy per-command `--json` is an alias for the global one.
     pub fn ctx(&self) -> Ctx {
         let local_json = match &self.command {
-            Commands::Perf { action } => action.local_json(),
-            Commands::TestPerf(o) => o.json,
-            Commands::PagePerf(o) => o.json,
+            Some(Commands::Perf { action }) => action.local_json(),
+            Some(Commands::TestPerf(o)) => o.json,
+            Some(Commands::PagePerf(o)) => o.json,
             _ => false,
         };
         Ctx::from_globals(self.json || local_json, self.yes, self.verbose)
@@ -225,7 +229,10 @@ impl Cli {
 
 pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let ctx = cli.ctx();
-    match cli.command {
+    let Some(command) = cli.command else {
+        return home::run(&ctx).map(|()| ExitCode::SUCCESS);
+    };
+    match command {
         Commands::External(args) => {
             let name = args[0].to_string_lossy();
             if !plugins::discover().iter().any(|p| p.name == name)
@@ -275,6 +282,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::Pr(o) => gh::pr(ctx, o),
         Commands::Prs => gh::prs(ctx),
         Commands::Mcp => mcp::run(ctx),
+        Commands::Upgrade(o) => upgrade::run(ctx, o),
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, crate::brand::BIN, &mut std::io::stdout());

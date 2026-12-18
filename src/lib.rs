@@ -15,5 +15,6 @@ pub mod providers;
 pub mod state;
 pub mod toolchain;
 pub mod trust;
+pub mod update;
 pub mod util;
 pub mod worktree;
