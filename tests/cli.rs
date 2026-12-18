@@ -144,11 +144,13 @@ fn clean_refuses_outside_a_repo_and_spares_tracked_and_implausible_dirs() {
     // only a tracked symlink are both source.
     let repo2 = d.path().join("repo2");
     std::fs::create_dir_all(repo2.join("Build")).unwrap();
-    std::fs::create_dir_all(repo2.join("dist")).unwrap();
     std::fs::write(repo2.join("package.json"), "{}").unwrap();
     std::fs::write(repo2.join("Build/out.js"), "1").unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink("../package.json", repo2.join("dist/link")).unwrap();
+    {
+        std::fs::create_dir_all(repo2.join("dist")).unwrap();
+        std::os::unix::fs::symlink("../package.json", repo2.join("dist/link")).unwrap();
+    }
     git_in(&repo2, &["init", "-q"]);
     git_in(&repo2, &["add", "."]);
     git_in(&repo2, &["commit", "-qm", "init"]);
@@ -156,6 +158,7 @@ fn clean_refuses_outside_a_repo_and_spares_tracked_and_implausible_dirs() {
     assert!(out.status.success());
     assert_eq!(json_of(&out)["removed"], serde_json::json!([]));
     assert!(repo2.join("Build/out.js").exists());
+    #[cfg(unix)]
     assert!(std::fs::symlink_metadata(repo2.join("dist/link")).is_ok());
 }
 
