@@ -44,9 +44,17 @@ pub fn run(ctx: &Ctx, repo: &str, dir: Option<PathBuf>, no_install: bool) -> Res
 
 /// Directory name git clone would use: last path segment, minus a trailing `/` and `.git`.
 pub(super) fn repo_dir_name(repo: &str) -> Result<String> {
-    let trimmed = repo.trim().trim_end_matches('/');
+    // Local paths on Windows use `\` too.
+    let seps: &[char] = if cfg!(windows) {
+        &['/', ':', '\\']
+    } else {
+        &['/', ':']
+    };
+    let trimmed = repo
+        .trim()
+        .trim_end_matches(|c| c != ':' && seps.contains(&c));
     let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    let name = trimmed.rsplit(['/', ':']).next().unwrap_or_default();
+    let name = trimmed.rsplit(seps).next().unwrap_or_default();
     if name.is_empty() || name == "." || name == ".." {
         bail!("can't work out a directory name from `{repo}`");
     }
@@ -73,5 +81,7 @@ mod tests {
         }
         assert!(repo_dir_name("git@host:").is_err());
         assert!(repo_dir_name("").is_err());
+        #[cfg(windows)]
+        assert_eq!(repo_dir_name(r"C:\tmp\src.git\").unwrap(), "src");
     }
 }
