@@ -68,9 +68,11 @@ Run `jig` with no arguments for a home screen: the project, branch, agents, port
 | `run`, `check [--only a,b]`, `build`, `test` | The project's own commands (a trusted `jig.toml`) or the detected ones, each with `--dry-run` |
 | `env diff\|check\|pull` | Compare `.env` with `.env.example`; pull values from a secrets provider. Prints key names, never values |
 | `status`, `save`, `sync`, `pull`, `branch`, `pr`, `prs`, `ci` | Everyday git and GitHub (`pr`, `prs` and `ci` need `gh`). `save` commits every tracked change, staged or not (like `git add -u`), plus untracked files with `--all` |
-| `wt new\|ls\|rm`, `ports` | Git worktrees, each with its own port block; what is listening |
-| `agent new\|ls\|attach\|logs\|stop\|review\|pr\|merge\|rm` | Coding agents in parallel worktrees: [docs/agents.md](docs/agents.md) |
+| `wt new\|ls\|rm\|done`, `ports` | Git worktrees, each with its own port block; `done` stops its dev processes, removes its build output and the worktree once merged; what is listening |
+| `agent new\|ls\|attach\|logs\|stop\|review\|pr\|merge\|rm`, `agent hooks install\|uninstall\|status` | Coding agents in parallel worktrees; hooks make claude and codex use jig for worktrees: [docs/agents.md](docs/agents.md) |
 | `sys [--watch]`, `sys clean` | Machine load and stale dev clutter; `clean` frees it |
+| `reclaim [--apply] [--force PATH] [--only worktrees\|builds]`, `reclaim log` | Report and free space held by agent worktrees and build output, sorted by what you'd really get back: [docs/guard.md](docs/guard.md) |
+| `guard install\|uninstall\|run\|status\|log\|pause\|resume` | Resident watcher that keeps disk, memory and CPU within budgets: [docs/guard.md](docs/guard.md) |
 | `install <tool>` | Install node, rust, go, python, pnpm, yarn, git, gh or tmux with mise, brew, rustup or corepack |
 | `trust`, `plugin`, `provider` | See below |
 | `mcp` | Serve jig's commands to MCP clients over stdio |

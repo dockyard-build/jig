@@ -38,3 +38,27 @@ fn every_schema_key_is_documented() {
         "undocumented in docs/config.md: {missing:?}"
     );
 }
+
+#[test]
+fn guard_doc_covers_every_guard_key_and_is_linked() {
+    let guard = include_str!("../docs/guard.md");
+    let readme = include_str!("../README.md");
+    for k in [
+        "sample_secs",
+        "scan_mins",
+        "idle_scan_mins",
+        "disk_warn_gb",
+        "disk_critical_gb",
+        "disk_target_gb",
+        "cpu_percent",
+        "cpu_minutes",
+        "idle_hours",
+        "mode",
+    ] {
+        assert!(
+            guard.contains(&format!("`guard.{k}`")),
+            "guard.md lacks {k}"
+        );
+    }
+    assert!(readme.contains("docs/guard.md"));
+}
