@@ -288,7 +288,16 @@ fn reclaim_marks_a_worktree_with_a_live_cwd_as_keep() {
             wt.display()
         ),
     );
+    // Linux reads cwds from /proc, so a real process sits there too.
+    fs::create_dir_all(wt.join("src")).unwrap();
+    let mut child = Std::new("/bin/sleep")
+        .arg("300")
+        .current_dir(wt.join("src"))
+        .spawn()
+        .unwrap();
     let r = fx.report();
+    child.kill().unwrap();
+    child.wait().unwrap();
     let w = item(&r, &wt);
     assert_eq!(w["class"], "keep", "{w:#}");
     assert_eq!(w["in_use"], true);
@@ -503,6 +512,8 @@ fn json_is_one_document() {
     assert_eq!(doc["idle_days"], 14);
 }
 
+// Drives the scan through a fake lsof; Linux reads cwds from /proc.
+#[cfg(target_os = "macos")]
 #[test]
 fn unknown_in_use_is_never_safe() {
     for lsof in [
@@ -635,6 +646,8 @@ fn force_allows_one_named_review_item_only() {
     assert!(b.exists());
 }
 
+// Drives the scan through a fake lsof; Linux reads cwds from /proc.
+#[cfg(target_os = "macos")]
 #[test]
 fn forced_worktree_is_refused_when_in_use_is_unknown() {
     let fx = Fx::new();
@@ -664,6 +677,8 @@ fn forced_worktree_is_refused_when_in_use_is_unknown() {
     }
 }
 
+// Drives the scan through a fake lsof; Linux reads cwds from /proc.
+#[cfg(target_os = "macos")]
 #[test]
 fn worktree_dirtied_after_the_scan_is_refused_and_logged() {
     let fx = Fx::new();
