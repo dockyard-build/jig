@@ -234,9 +234,9 @@ fn tick_under_critical_frees_in_order_until_target() {
     let w1 = fx.wt(&repo, "one");
     let w2 = fx.wt(&repo, "two");
     fx.idle(&repo);
-    // Sample 5 GB (critical); the build frees 7 GB (12 < target 30); the first worktree
-    // brings it to 40 GB, so the second stays.
-    let free = [5, 5, 12, 12, 40].map(gb).join(",");
+    // Sample 5 GB (critical); the build frees 7 GB (12 < target 30, re-read after it); the
+    // first worktree brings it to 40 GB, so the second stays.
+    let free = [5, 5, 12, 12, 12, 40, 40].map(gb).join(",");
     let a = fx.tick(&free);
     let r = removes(&a);
     assert_eq!(r.len(), 2, "{a:#?}");
@@ -333,6 +333,8 @@ fn second_guard_run_refuses_while_locked() {
         .output()
         .unwrap();
     let running = fx.json(&["guard", "status"]);
+    // The service form (no --once) exits 0, so launchd's KeepAlive doesn't restart it.
+    let loop_out = fx.jig(&gb(100)).args(["guard", "run"]).output().unwrap();
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(status.exists(), "the first guard never ticked");
@@ -340,6 +342,8 @@ fn second_guard_run_refuses_while_locked() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["error"]["code"], "guard_running", "{v:#}");
     assert_eq!(running["running"], true, "{running:#}");
+    assert_eq!(loop_out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&loop_out.stderr).contains("already running"));
 }
 
 #[cfg(target_os = "macos")]
@@ -379,6 +383,8 @@ fn install_writes_plist_and_calls_launchctl() {
         for want in [
             "<key>RunAtLoad</key>",
             "<key>KeepAlive</key>",
+            "<key>SuccessfulExit</key>",
+            "<key>ThrottleInterval</key>",
             "<string>com.github.sneddonisaac.jig.guard</string>",
             "<string>guard</string>",
             "<string>run</string>",
@@ -452,4 +458,137 @@ fn guard_keys_are_global_only() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["budgets"]["mode"], "auto", "{v:#}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("guard.mode"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn install_retries_a_refused_bootstrap() {
+    let fx = Fx::new("");
+    let log = fx.base().join("manager.log");
+    let tries = fx.base().join("tries");
+    // The first bootstrap fails, as launchd does right after a bootout.
+    fx.fake(
+        "launchctl",
+        &format!(
+            "echo \"$@\" >> '{log}'\ncase \"$1\" in bootstrap)\n  [ -f '{t}' ] && exit 0\n  touch '{t}'; echo 'Bootstrap failed: 5' >&2; exit 5;;\nesac",
+            log = log.display(),
+            t = tries.display()
+        ),
+    );
+    fx.json(&["guard", "install"]);
+    assert_eq!(manager_calls(&fx).matches("bootstrap").count(), 2);
+}
+
+/// `gh` records its calls.
+fn gh_calls(fx: &Fx) -> usize {
+    fs::read_to_string(fx.base().join("gh.log"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+#[test]
+fn ok_zone_scans_skip_gh() {
+    let fx = Fx::new("");
+    fx.fake(
+        "gh",
+        &format!(
+            "echo x >> '{}'\necho '[]'",
+            fx.base().join("gh.log").display()
+        ),
+    );
+    let repo = fx.repo("app");
+    fx.wt(&repo, "one");
+    let a = fx.tick(&gb(100));
+    assert!(a.iter().any(|a| a["action"] == "scan"), "{a:#?}");
+    assert_eq!(gh_calls(&fx), 0, "gh asked while disk is fine");
+    fx.tick(&gb(15));
+    assert_eq!(gh_calls(&fx), 1, "space is short: PR states count");
+}
+
+#[test]
+fn cool_downs_survive_a_restart() {
+    let fx = Fx::new("mode = \"notify\"");
+    let repo = fx.repo("app");
+    fx.wt(&repo, "merged");
+    fx.idle(&repo);
+    assert!(!removes(&fx.tick(&gb(1))).is_empty());
+    // A new process (as after a service restart) doesn't redo what it just did.
+    let a = fx.tick(&gb(1));
+    assert!(removes(&a).is_empty(), "{a:#?}");
+}
+
+/// A process this test started, stopped when dropped.
+struct Spawned(u32);
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        if alive(self.0) {
+            // SAFETY: kill(2) on a pid this test started.
+            unsafe { libc::kill(self.0 as i32, libc::SIGKILL) };
+        }
+    }
+}
+
+fn alive(pid: u32) -> bool {
+    Std::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| {
+            let s = String::from_utf8_lossy(&o.stdout);
+            !s.trim().is_empty() && !s.trim().starts_with('Z')
+        })
+}
+
+/// A fake `node` (`sleep` under that name) running in `dir`, orphaned.
+fn orphan_node(fx: &Fx, dir: &Path) -> Spawned {
+    let node = fx.base().join("node");
+    if !node.exists() {
+        // A symlink: a renamed copy would be killed by macOS code signing.
+        std::os::unix::fs::symlink("/bin/sleep", &node).unwrap();
+    }
+    let out = Std::new("/bin/sh")
+        .args(["-c", r#""$0" 300 >/dev/null 2>&1 & echo $!"#])
+        .arg(&node)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    Spawned(String::from_utf8_lossy(&out.stdout).trim().parse().unwrap())
+}
+
+#[test]
+fn memory_critical_stops_one_orphan_per_tick() {
+    let fx = Fx::new("");
+    let repo = fx.repo("app");
+    let a = orphan_node(&fx, &repo);
+    let b = orphan_node(&fx, &repo);
+    let tick = || {
+        let out = fx
+            .jig(&gb(100))
+            .env("JIG_FAKE_MEMORY_PRESSURE", "critical")
+            .args(["--json", "guard", "run", "--once"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["action"] == "stop")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let first = tick();
+    assert_eq!(first.len(), 1, "{first:#?}");
+    assert_eq!(first[0]["reason"], "memory_critical");
+    assert_eq!(first[0]["result"], "stopped");
+    let second = tick();
+    assert_eq!(second.len(), 1, "{second:#?}");
+    assert_ne!(first[0]["pid"], second[0]["pid"]);
+    assert!(!alive(a.0) && !alive(b.0));
 }

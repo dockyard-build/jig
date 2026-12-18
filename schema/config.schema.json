@@ -53,7 +53,12 @@
         "scan_mins": {
           "type": "integer",
           "minimum": 1,
-          "description": "Minutes between full reclaim scans (default 10); a drop of more than 2 GB or a threshold crossing scans sooner."
+          "description": "Minutes between full reclaim scans while free disk is under `disk_warn_gb` (default 10); a drop of more than 2 GB or a threshold crossing scans sooner."
+        },
+        "idle_scan_mins": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Minutes between scans while free disk is above `disk_warn_gb` (default 60); these scans skip `gh` and reuse unchanged folder sizes."
         },
         "disk_warn_gb": {
           "type": "integer",
@@ -63,7 +68,7 @@
         "disk_critical_gb": {
           "type": "integer",
           "minimum": 0,
-          "description": "Under this many GB free, remove safe build output, then safe worktrees, then prune the pnpm store (default 10)."
+          "description": "Under this many GB free, remove safe build output (oldest first), then safe worktrees (largest first), then prune the pnpm store (default 10)."
         },
         "disk_target_gb": {
           "type": "integer",

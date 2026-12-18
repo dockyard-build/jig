@@ -353,6 +353,8 @@ fn scan_for(s: &Settings, budget: Option<Duration>) -> Result<Report> {
         depth: s.depth,
         only: Some(Only::Builds),
         budget,
+        prs: true,
+        cache_sizes: false,
     };
     reclaim::scan(&s.roots, s.stale_days, &opts)
 }

@@ -40,6 +40,10 @@ pub struct ScanOpts {
     pub only: Option<Only>,
     /// Past this long, sizes and sharing checks are skipped (size 0) and the report is `partial`.
     pub budget: Option<std::time::Duration>,
+    /// Ask `gh` for pull request states (one call per repo with worktrees).
+    pub prs: bool,
+    /// Reuse sizes measured earlier in this process for folders whose mtime hasn't changed.
+    pub cache_sizes: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

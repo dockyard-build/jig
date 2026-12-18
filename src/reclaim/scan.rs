@@ -533,6 +533,11 @@ pub(super) fn find_builds(owner: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, on: u64, out: &mut Vec<PathBuf>) {
         let Ok(rd) = fs::read_dir(dir) else { return };
         for e in rd.flatten() {
+            // The entry's type comes with the listing (no stat, symlinks not followed): only
+            // directories need their metadata.
+            if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
             let Ok(m) = e.path().symlink_metadata() else {
                 continue;
             };
@@ -565,9 +570,50 @@ pub(super) fn find_builds(owner: &Path) -> Vec<PathBuf> {
 /// Is `path` (under `owner`) build output git would never miss: untracked, and for
 /// `dist`/`target` also ignored?
 pub(super) fn is_output(owner: &Path, path: &Path) -> bool {
-    if crate::commands::clean::is_tracked(owner, path).unwrap_or(true) {
-        return false;
+    !crate::commands::clean::is_tracked(owner, path).unwrap_or(true)
+        && ignored_if_source(owner, path)
+}
+
+/// [`is_output`] for every folder of one checkout, with one `git ls-files` for all of them.
+/// When git fails nothing is build output.
+fn outputs(owner: &Path, found: Vec<PathBuf>) -> Vec<PathBuf> {
+    let rels: Option<Vec<String>> = found
+        .iter()
+        .map(|p| {
+            p.strip_prefix(owner)
+                .ok()
+                .map(|r| r.to_string_lossy().to_lowercase())
+        })
+        .collect();
+    let Some(rels) = rels else { return vec![] };
+    if rels.is_empty() {
+        return vec![];
     }
+    let specs: Vec<String> = rels.iter().map(|r| format!(":(icase){r}/")).collect();
+    let mut args = vec!["ls-files", "-z", "--"];
+    args.extend(specs.iter().map(String::as_str));
+    let Some(out) = git_out(owner, &args) else {
+        return vec![];
+    };
+    let tracked: Vec<String> = out
+        .split('\0')
+        .filter(|l| !l.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    found
+        .into_iter()
+        .zip(rels)
+        .filter(|(_, r)| {
+            let dir = format!("{r}/");
+            !tracked.iter().any(|t| t.starts_with(&dir))
+        })
+        .map(|(p, _)| p)
+        .filter(|p| ignored_if_source(owner, p))
+        .collect()
+}
+
+/// For `dist`/`target`, which can be source: is git ignoring it? Anything else: true.
+fn ignored_if_source(owner: &Path, path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default();
     if !MAYBE_SOURCE.iter().any(|b| name == *b) {
         return true;
@@ -587,6 +633,31 @@ fn left(deadline: Option<Instant>) -> Option<Duration> {
             .filter(|l| !l.is_zero())
             .map(|l| l.min(Duration::from_secs(600))),
     }
+}
+
+/// [`du`], reusing the size this process measured last time while the folder's own mtime is
+/// unchanged. ponytail: the folder's mtime only moves when its direct entries change, so a
+/// deep change can keep a stale size until a direct entry changes; sizes are estimates and
+/// `apply` reports the real freed bytes.
+fn cached_du(path: &Path, deadline: Option<Instant>, partial: &AtomicBool) -> u64 {
+    use std::sync::{LazyLock, Mutex};
+    static SIZES: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, u64)>>> =
+        LazyLock::new(Default::default);
+    let mtime = fs::symlink_metadata(path).and_then(|m| m.modified()).ok();
+    let hit = mtime.and_then(|t| {
+        let m = SIZES.lock().ok()?;
+        m.get(path).filter(|(at, _)| *at == t).map(|(_, n)| *n)
+    });
+    if let Some(n) = hit {
+        return n;
+    }
+    let n = du(path, deadline, partial);
+    if let (Some(t), true) = (mtime, n > 0)
+        && let Ok(mut m) = SIZES.lock()
+    {
+        m.insert(path.to_path_buf(), (t, n));
+    }
+    n
 }
 
 /// `du -sk` bytes; 0 (and `partial` set) when the deadline passes first.
@@ -635,7 +706,7 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
     }
     let cwds = cwds.unwrap_or_default();
     let want_wts = opts.only != Some(Only::Builds);
-    let repo_scans = par_map(&repos, |r| scan_repo(r, want_wts));
+    let repo_scans = par_map(&repos, |r| scan_repo(r, want_wts && opts.prs));
 
     // Linked worktrees, each once (canonical path), and stale registrations.
     let mut linked: Vec<(usize, WtEntry)> = vec![];
@@ -726,18 +797,24 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
     };
 
     let builds: Vec<(PathBuf, PathBuf)> = par_map(&owners, |o| {
-        find_builds(o)
+        outputs(o, find_builds(o))
             .into_iter()
-            .filter(|b| is_output(o, b))
             .map(|b| (o.clone(), b))
             .collect::<Vec<_>>()
     })
     .into_iter()
     .flatten()
     .collect();
-    let build_sizes = par_map(&builds, |(_, b)| du(b, deadline, &partial));
+    let size = |p: &Path| {
+        if opts.cache_sizes {
+            cached_du(p, deadline, &partial)
+        } else {
+            du(p, deadline, &partial)
+        }
+    };
+    let build_sizes = par_map(&builds, |(_, b)| size(b));
     let wt_sizes = if want_wts {
-        par_map(&linked, |(_, e)| du(&e.path, deadline, &partial))
+        par_map(&linked, |(_, e)| size(&e.path))
     } else {
         vec![0; linked.len()]
     };

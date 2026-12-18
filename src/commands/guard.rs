@@ -64,7 +64,19 @@ fn parse_pause(s: &str) -> Result<Duration, String> {
 pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
     match action {
         Action::Run { once, dry_run } => {
-            let actions = guard::run(once, dry_run)?;
+            let actions = match guard::run(once, dry_run) {
+                // The service started while another guard runs: exit 0 so launchd doesn't
+                // restart it.
+                Err(e)
+                    if !once
+                        && e.downcast_ref::<crate::output::JigError>()
+                            .is_some_and(|j| j.code == "guard_running") =>
+                {
+                    eprintln!("{e}; exiting");
+                    return Ok(());
+                }
+                r => r?,
+            };
             emit(
                 ctx,
                 &json!({ "dry_run": dry_run, "actions": actions }),

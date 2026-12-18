@@ -27,6 +27,9 @@ const GB: u64 = 1 << 30;
 /// An item, process or error acted on is left alone this long before it is tried again.
 const COOL_DOWN: Duration = Duration::from_secs(3600);
 const LOG_MAX: u64 = 5 << 20;
+/// Processes are sampled at most this often (the rules work in minutes and hours), except
+/// under memory pressure. ponytail: a constant; make it a budget if anyone needs it tighter.
+const PROC_EVERY: Duration = Duration::from_secs(30);
 /// A fall in free space this large since the last scan triggers a new one.
 const DROP: u64 = 2 * GB;
 
@@ -42,6 +45,8 @@ pub enum Mode {
 pub struct Budgets {
     pub sample_secs: u64,
     pub scan_mins: u64,
+    /// Between scans while free disk is above `disk_warn_gb`.
+    pub idle_scan_mins: u64,
     pub disk_warn_gb: u64,
     pub disk_critical_gb: u64,
     pub disk_target_gb: u64,
@@ -56,6 +61,7 @@ impl Default for Budgets {
         Budgets {
             sample_secs: 5,
             scan_mins: 10,
+            idle_scan_mins: 60,
             disk_warn_gb: 20,
             disk_critical_gb: 10,
             disk_target_gb: 30,
@@ -87,6 +93,7 @@ impl Budgets {
         Ok(Budgets {
             sample_secs: num("sample_secs", d.sample_secs)?.max(1),
             scan_mins: num("scan_mins", d.scan_mins)?.max(1),
+            idle_scan_mins: num("idle_scan_mins", d.idle_scan_mins)?.max(1),
             disk_warn_gb: num("disk_warn_gb", d.disk_warn_gb)?,
             disk_critical_gb: num("disk_critical_gb", d.disk_critical_gb)?,
             disk_target_gb: num("disk_target_gb", d.disk_target_gb)?,
@@ -159,6 +166,9 @@ struct Tick {
     free_bytes: Option<u64>,
     zone: Zone,
     last_scan: Option<u64>,
+    /// Cool-downs (key → unix time acted on), so a restart doesn't retry everything at once.
+    #[serde(default)]
+    cool: HashMap<String, u64>,
 }
 
 pub struct GuardState {
@@ -168,6 +178,8 @@ pub struct GuardState {
     pub idle_days: u64,
     pub depth: usize,
     report: Option<Report>,
+    /// When the scan behind `report` started.
+    report_at: Option<SystemTime>,
     last_scan: Option<SystemTime>,
     free_at_scan: u64,
     rescan: bool,
@@ -175,6 +187,7 @@ pub struct GuardState {
     cool: HashMap<String, SystemTime>,
     history: History,
     saved: Option<SystemTime>,
+    procs_at: Option<SystemTime>,
     /// The scan running in the background, so sampling and process rules keep going meanwhile.
     scan_job: Option<std::thread::JoinHandle<Result<Report>>>,
     /// Wait for a started scan within the tick (`run --once`).
@@ -184,19 +197,26 @@ pub struct GuardState {
 impl GuardState {
     /// The zone survives restarts so a restarted guard doesn't announce the same crossing again.
     pub fn load(cfg: &Config) -> Result<GuardState> {
+        let last = read_tick().unwrap_or_default();
         let mut st = GuardState {
             budgets: Budgets::default(),
             roots: vec![],
             idle_days: 14,
             depth: 6,
             report: None,
+            report_at: None,
             last_scan: None,
             free_at_scan: 0,
             rescan: false,
-            zone: read_tick().map(|t| t.zone).unwrap_or_default(),
-            cool: HashMap::new(),
+            zone: last.zone,
+            cool: last
+                .cool
+                .into_iter()
+                .map(|(k, t)| (k, UNIX_EPOCH + Duration::from_secs(t)))
+                .collect(),
             history: History::load(&History::default_path()?),
             saved: None,
+            procs_at: None,
             scan_job: None,
             wait_for_scan: false,
         };
@@ -216,6 +236,15 @@ impl GuardState {
         self.idle_days = s.stale_days;
         self.depth = s.depth;
         Ok(())
+    }
+
+    /// How often to scan in the current zone: rarely while disk is fine.
+    fn interval(&self) -> Duration {
+        let mins = match self.zone {
+            Zone::Ok => self.budgets.idle_scan_mins,
+            _ => self.budgets.scan_mins,
+        };
+        Duration::from_secs(mins * 60)
     }
 
     /// True, starting a cool-down, when `key` wasn't acted on within [`COOL_DOWN`].
@@ -285,6 +314,7 @@ pub fn tick(st: &mut GuardState, now: SystemTime, dry: bool) -> Vec<Action> {
         free_bytes: free,
         zone: st.zone,
         last_scan: st.last_scan.map(unix),
+        cool: st.cool.iter().map(|(k, t)| (k.clone(), unix(*t))).collect(),
     };
     if let Err(e) = write_tick(&t) {
         eprintln!("warning: writing the guard status: {e:#}");
@@ -320,12 +350,7 @@ fn disk(st: &mut GuardState, now: SystemTime, free: u64, dry: bool, out: &mut Ve
     } else {
         Zone::Ok
     };
-    let due = st.rescan
-        || st
-            .last_scan
-            .is_none_or(|t| since(now, t) >= Duration::from_secs(b.scan_mins * 60))
-        || st.free_at_scan.saturating_sub(free) > DROP
-        || zone != st.zone;
+    let crossed = zone != st.zone;
     if zone > st.zone {
         let (title, limit) = match zone {
             Zone::Critical => ("Disk space critical", b.disk_critical_gb),
@@ -341,11 +366,29 @@ fn disk(st: &mut GuardState, now: SystemTime, free: u64, dry: bool, out: &mut Ve
         });
     }
     st.zone = zone;
+    let due = st.rescan
+        || scan_due(
+            zone,
+            crossed,
+            st.last_scan.map(|t| since(now, t)),
+            st.interval(),
+            st.free_at_scan.saturating_sub(free),
+        );
+    // A report this old says little about what is safe or who owns a process now.
+    if st
+        .report_at
+        .is_some_and(|t| since(now, t) > 3 * st.interval())
+    {
+        st.report = None;
+    }
     if due && st.scan_job.is_none() {
         let opts = ScanOpts {
             depth: st.depth,
             only: None,
             budget: None,
+            // `gh` only when space is short: merged-or-gone from git alone is enough to idle.
+            prs: zone != Zone::Ok,
+            cache_sizes: true,
         };
         let (roots, idle) = (st.roots.clone(), st.idle_days);
         st.scan_job = Some(std::thread::spawn(move || {
@@ -361,6 +404,7 @@ fn disk(st: &mut GuardState, now: SystemTime, free: u64, dry: bool, out: &mut Ve
         .is_some_and(|j| st.wait_for_scan || j.is_finished())
         && let Some(job) = st.scan_job.take()
     {
+        let started = st.last_scan;
         let done = job
             .join()
             .unwrap_or_else(|_| Err(anyhow::anyhow!("the scan panicked")));
@@ -376,6 +420,7 @@ fn disk(st: &mut GuardState, now: SystemTime, free: u64, dry: bool, out: &mut Ve
                     seconds: r.seconds,
                 });
                 st.report = Some(r);
+                st.report_at = started;
             }
             Err(e) => st.error(format!("scanning: {e:#}"), now, out),
         }
@@ -386,6 +431,19 @@ fn disk(st: &mut GuardState, now: SystemTime, free: u64, dry: bool, out: &mut Ve
         reclaim_space(st, &r, free, now, dry, out);
         st.report = Some(r);
     }
+}
+
+/// A scan is due on a threshold crossing, when the zone's interval has passed, or, once space
+/// is short, after a drop of more than [`DROP`]. While disk is fine a drop alone doesn't scan:
+/// a busy machine moves gigabytes a minute and nothing is acted on above `disk_warn_gb`.
+fn scan_due(
+    zone: Zone,
+    crossed: bool,
+    since_last: Option<Duration>,
+    interval: Duration,
+    dropped: u64,
+) -> bool {
+    crossed || since_last.is_none_or(|d| d >= interval) || (zone != Zone::Ok && dropped > DROP)
 }
 
 /// Free space until `disk_target_gb`: safe build folders oldest first, then safe worktrees
@@ -407,7 +465,9 @@ fn reclaim_space(
     let mut builds = safe(ItemKind::Build);
     builds.sort_by_key(|&n| std::cmp::Reverse(r.items[n].age_days));
     let (mut removed, mut freed) = (0, 0i64);
-    for n in builds.into_iter().chain(safe(ItemKind::Worktree)) {
+    let mut worktrees = safe(ItemKind::Worktree);
+    worktrees.sort_by_key(|&n| std::cmp::Reverse(r.items[n].reclaimable));
+    for n in builds.into_iter().chain(worktrees) {
         if free >= target {
             break;
         }
@@ -431,7 +491,11 @@ fn reclaim_space(
                     } else {
                         0
                     };
-                    free = free.saturating_add_signed(gain);
+                    // Measured again across every volume once something really went.
+                    free = match o.result == "removed" {
+                        true => disk_free(&st.roots).unwrap_or(free.saturating_add_signed(gain)),
+                        false => free.saturating_add_signed(gain),
+                    };
                     out.push(Action::Remove {
                         path: o.path,
                         kind: o.kind,
@@ -454,7 +518,10 @@ fn reclaim_space(
             prune_pnpm(st.roots.first().map_or(Path::new("/"), PathBuf::as_path))
         };
         freed += gain.max(0);
-        free = free.saturating_add_signed(gain);
+        free = match dry {
+            true => free,
+            false => disk_free(&st.roots).unwrap_or(free.saturating_add_signed(gain)),
+        };
         out.push(Action::Prune {
             freed: gain,
             result,
@@ -497,6 +564,14 @@ fn prune_pnpm(vol: &Path) -> (i64, String) {
 }
 
 fn processes(st: &mut GuardState, now: SystemTime, dry: bool, out: &mut Vec<Action>) {
+    let memory_critical = memory_critical();
+    if !st.wait_for_scan
+        && !memory_critical
+        && st.procs_at.is_some_and(|t| since(now, t) < PROC_EVERY)
+    {
+        return;
+    }
+    st.procs_at = Some(now);
     let all = procs::snapshot();
     let secs = unix(now);
     // Only dev tooling can be a candidate, so only it needs a history.
@@ -529,7 +604,7 @@ fn processes(st: &mut GuardState, now: SystemTime, dry: bool, out: &mut Vec<Acti
         cpu_percent: st.budgets.cpu_percent as f32,
         cpu_minutes: st.budgets.cpu_minutes,
         idle_hours: st.budgets.idle_hours,
-        memory_critical: memory_critical(),
+        memory_critical,
     };
     let found = procs::candidates(
         &all,
@@ -578,8 +653,17 @@ fn processes(st: &mut GuardState, now: SystemTime, dry: bool, out: &mut Vec<Acti
     }
 }
 
-#[cfg(target_os = "macos")]
 fn memory_critical() -> bool {
+    // Test seam: `critical` pretends memory pressure is critical.
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("JIG_FAKE_MEMORY_PRESSURE") {
+        return v == "critical";
+    }
+    os_memory_critical()
+}
+
+#[cfg(target_os = "macos")]
+fn os_memory_critical() -> bool {
     let mut level: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>();
     // SAFETY: a NUL-terminated name and an out-parameter of the size passed in `len`.
@@ -596,7 +680,7 @@ fn memory_critical() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn memory_critical() -> bool {
+fn os_memory_critical() -> bool {
     // ponytail: "full avg10 >= 10%" is a heuristic; make it a budget if it misfires.
     fs::read_to_string("/proc/pressure/memory")
         .ok()
@@ -611,7 +695,7 @@ fn memory_critical() -> bool {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn memory_critical() -> bool {
+fn os_memory_critical() -> bool {
     false
 }
 
@@ -768,6 +852,17 @@ pub fn running() -> bool {
         .is_some_and(|f| FileExt::try_lock(&f).is_err())
 }
 
+/// The service's stdout/stderr file grows without bound under launchd: start it afresh past
+/// 5 MB.
+fn trim_service_output() {
+    if let Ok(p) = paths::state_dir().map(|d| d.join("guard.out"))
+        && fs::metadata(&p).is_ok_and(|m| m.len() > LOG_MAX)
+        && let Ok(f) = OpenOptions::new().write(true).open(&p)
+    {
+        let _ = f.set_len(0);
+    }
+}
+
 /// The config the loop reads: global file and environment only.
 fn config() -> Result<Config> {
     Config::load(&Project {
@@ -782,6 +877,9 @@ fn config() -> Result<Config> {
 /// With `once`, one tick and its actions.
 pub fn run(once: bool, dry: bool) -> Result<Vec<Action>> {
     let _lock = lock()?;
+    if !once {
+        trim_service_output();
+    }
     // Scans and everything they start (du, git) run at low priority.
     #[cfg(unix)]
     // SAFETY: nice(2) has no memory-safety preconditions.
@@ -989,7 +1087,12 @@ fn service_file(exe: &Path, state: &Path) -> String {
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
   <key>ProcessType</key>
   <string>Background</string>
   <key>StandardOutPath</key>
@@ -1012,7 +1115,7 @@ fn service_file(exe: &Path, state: &Path) -> String {
             .collect();
         format!(
             "[Unit]\nDescription={bin} guard: disk, memory and CPU budgets for dev work\n\n\
-             [Service]\nExecStart=\"{exe}\" guard run\nRestart=always\nRestartSec=10\nNice=10\n\
+             [Service]\nExecStart=\"{exe}\" guard run\nRestart=on-failure\nRestartSec=60\nNice=10\n\
              {vars}\n[Install]\nWantedBy=default.target\n",
             bin = brand::BIN,
         )
@@ -1028,10 +1131,26 @@ pub struct ServiceChange {
     pub commands: Vec<String>,
 }
 
+/// The program the service runs: the `jig` on PATH when it is this same executable (so a
+/// Homebrew upgrade, which moves the versioned Cellar path, keeps working), else this
+/// executable's path as given, never resolved through symlinks.
+fn service_exe(current: &Path, path_var: Option<&std::ffi::OsStr>) -> PathBuf {
+    let me = current.canonicalize().ok();
+    path_var
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|d| d.join(brand::BIN))
+        .find(|p| me.is_some() && p.canonicalize().ok() == me)
+        .unwrap_or_else(|| current.to_path_buf())
+}
+
 /// Write the service file and start it; with `dry_run`, only say what would happen.
 pub fn install(dry_run: bool) -> Result<ServiceChange> {
     let path = service_path()?;
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = service_exe(
+        &std::env::current_exe()?,
+        std::env::var_os("PATH").as_deref(),
+    );
     let state = paths::state_dir()?;
     let cmds = manager(true);
     let change = ServiceChange {
@@ -1050,8 +1169,22 @@ pub fn install(dry_run: bool) -> Result<ServiceChange> {
     fs::write(&path, service_file(&exe, &state))
         .with_context(|| format!("writing {}", path.display()))?;
     for (n, c) in cmds.iter().enumerate() {
-        // launchd: `bootout` of a service that isn't loaded fails, and that's fine.
-        exec(c, cfg!(target_os = "macos") && n == 0)?;
+        if cfg!(target_os = "macos") && n == 0 {
+            // `bootout` of a service that isn't loaded fails, and that's fine.
+            exec(c, true)?;
+        } else if cfg!(target_os = "macos") {
+            // Right after a bootout launchd can refuse the bootstrap for a moment.
+            let mut tries = 1;
+            while let Err(e) = exec(c, false) {
+                if tries == 5 {
+                    return Err(e);
+                }
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        } else {
+            exec(c, false)?;
+        }
     }
     Ok(change)
 }
@@ -1086,11 +1219,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scan_due_ignores_drops_while_disk_is_fine() {
+        let (m, h) = (Duration::from_secs(60), Duration::from_secs(3600));
+        assert!(scan_due(Zone::Ok, false, None, h, 0), "first tick");
+        assert!(!scan_due(Zone::Ok, false, Some(m), h, 5 * GB));
+        assert!(scan_due(Zone::Ok, false, Some(h), h, 0));
+        assert!(scan_due(Zone::Ok, true, Some(m), h, 0), "crossing");
+        assert!(scan_due(Zone::Warn, false, Some(m), 10 * m, 5 * GB));
+        assert!(!scan_due(Zone::Warn, false, Some(m), 10 * m, GB));
+    }
+
+    #[test]
     fn label_is_reverse_dns_of_the_repo_owner() {
         assert_eq!(
             label(),
             format!("com.github.sneddonisaac.{}.guard", brand::BIN)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn service_exe_keeps_symlinked_paths() {
+        let t = tempfile::tempdir().unwrap();
+        let cellar = t.path().join("Cellar/1.0/bin");
+        let bin = t.path().join("bin");
+        fs::create_dir_all(&cellar).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let real = cellar.join(brand::BIN);
+        fs::write(&real, "").unwrap();
+        let link = bin.join(brand::BIN);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let path = std::env::join_paths([&bin]).unwrap();
+        // Running the real file, the PATH entry for it wins.
+        assert_eq!(service_exe(&real, Some(&path)), link);
+        // A symlinked path not on PATH is kept as given.
+        assert_eq!(service_exe(&link, None), link);
+        // Another `jig` on PATH is not this one.
+        let other = t.path().join("other");
+        fs::write(&other, "").unwrap();
+        assert_eq!(service_exe(&other, Some(&path)), other);
     }
 
     #[test]

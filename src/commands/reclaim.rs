@@ -79,6 +79,8 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
             OnlyArg::Builds => Only::Builds,
         }),
         budget: None,
+        prs: true,
+        cache_sizes: false,
     };
     let report = reclaim::scan(&s.roots, s.stale_days, &opts)?;
     let mut forced = vec![];
