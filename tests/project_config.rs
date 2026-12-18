@@ -52,6 +52,8 @@ fn project_agent_auto_is_ignored() {
 }
 
 /// Outside git, the jig.toml walk stops at $HOME.
+// Windows takes the home folder from the user profile, not $HOME.
+#[cfg(unix)]
 #[test]
 fn walk_outside_git_stops_at_home() {
     let d = tempfile::tempdir().unwrap();
