@@ -292,15 +292,18 @@ the answer is unusable) jig decides:
 `jig env pull` calls `pull` with `params: {"keys": [...], "env": "<name>"?}`, where `keys` are the
 names in `.env.example`, and expects `{"values": {"KEY": "value"}}`. Keys that aren't asked for,
 and values that aren't strings, are ignored; keys left out are reported as "not provided".
-`list` (optional) returns `{"keys": [...]}`. The provider is called normally under `--dry-run`
-(a pull only reads); jig itself writes nothing then.
+`list` (optional) returns `{"keys": [...]}`. `context.dry_run` is true under `jig env pull
+--dry-run`: jig writes nothing, and the provider should still return the values (a pull only
+reads). Secrets providers must be executables: a command template can't return values to jig,
+so jig refuses one.
 
 jig never prints values, so values travel only in the response line on stdout. Log to stderr,
 and never put a value in an error message: for secrets providers jig also drops an unparseable
 last line from its protocol error instead of quoting it.
 
 Built-in `dotenv-file` copies keys from the dotenv file named by the global-only config
-`secrets.dotenv-file.path`. Pick a provider with `secrets.provider` (project or global) or
+`secrets.dotenv-file.path`. It serves the keys of whichever project's `.env.example` asks, so
+point it at a file you are happy to share across projects. Pick a provider with `secrets.provider` (project or global) or
 `--provider`.
 
 ## Versioning

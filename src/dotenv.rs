@@ -18,11 +18,22 @@ pub fn valid_key(k: &str) -> bool {
         && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Line {
     Blank,
     Pair(String, String),
     Invalid,
+}
+
+/// Debug never shows the value.
+impl std::fmt::Debug for Line {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Line::Blank => f.write_str("Blank"),
+            Line::Pair(k, _) => write!(f, "Pair({k:?}, <redacted>)"),
+            Line::Invalid => f.write_str("Invalid"),
+        }
+    }
 }
 
 pub fn parse_line(line: &str) -> Line {
@@ -98,30 +109,44 @@ pub fn parse(text: &str) -> (BTreeMap<String, String>, Vec<usize>) {
     (map, bad)
 }
 
-/// Read and parse `path` (None if it doesn't exist), warning about invalid lines by number.
-pub fn read(path: &Path) -> Result<Option<BTreeMap<String, String>>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-    let (map, bad) = parse(&text);
+/// The text of `path` (None if it doesn't exist).
+pub fn read_text(path: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// [`parse`] `text` read from `path`, warning about invalid lines by number.
+pub fn parse_warn(path: &Path, text: &str) -> BTreeMap<String, String> {
+    let (map, bad) = parse(text);
     for n in bad {
         eprintln!(
             "warning: {} line {n} is not KEY=VALUE, skipped",
             path.display()
         );
     }
-    Ok(Some(map))
+    map
 }
 
+/// Read and parse `path` (None if it doesn't exist).
+pub fn read(path: &Path) -> Result<Option<BTreeMap<String, String>>> {
+    Ok(read_text(path)?.map(|t| parse_warn(path, &t)))
+}
+
+/// Single quotes (literal) unless the value has a `'` or newline, then double quotes.
 fn quote(v: &str) -> String {
-    format!(
-        "\"{}\"",
-        v.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-    )
+    if v.contains(['\'', '\n']) {
+        format!(
+            "\"{}\"",
+            v.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+        )
+    } else {
+        format!("'{v}'")
+    }
 }
 
 /// `text` with each of `set` applied: an existing line for the key is replaced in place, new keys
@@ -166,15 +191,39 @@ pub fn refuse_symlink(path: &Path) -> Result<()> {
 
 pub fn write_private(path: &Path, content: &str) -> Result<()> {
     refuse_symlink(path)?;
-    let tmp = path.with_extension(format!("jig-tmp-{}", std::process::id()));
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    // A dot-prefixed `.env*` name keeps the temp file covered by the usual .gitignore rules.
+    // create_new never follows a symlink; on a clash retry, and only remove what we created.
+    let (mut f, tmp) = (0..8)
+        .find_map(|i| {
+            let tmp = path.with_file_name(format!(
+                ".{}.jig-tmp-{}-{}",
+                name.trim_start_matches('.'),
+                std::process::id(),
+                nanos + i
+            ));
+            match opts.open(&tmp) {
+                Ok(f) => Some(Ok((f, tmp))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(e) => Some(Err(e).with_context(|| format!("creating {}", tmp.display()))),
+            }
+        })
+        .unwrap_or_else(|| {
+            Err(anyhow::anyhow!(
+                "could not create a temporary file next to {}",
+                path.display()
+            ))
+        })?;
     let result = (|| -> Result<()> {
-        let mut f = opts
-            .open(&tmp)
-            .with_context(|| format!("creating {}", tmp.display()))?;
         f.write_all(content.as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
@@ -215,9 +264,9 @@ mod tests {
 
     #[test]
     fn apply_replaces_and_appends() {
-        let set = BTreeMap::from([("A".into(), "n\"1".into()), ("C".into(), "3".into())]);
+        let set = BTreeMap::from([("A".into(), "n'1".into()), ("C".into(), "3".into())]);
         let out = apply("# hi\nA=1\nB=2\n", &set);
-        assert_eq!(out, "# hi\nA=\"n\\\"1\"\nB=2\nC=\"3\"\n");
-        assert_eq!(parse(&out).0["A"], "n\"1");
+        assert_eq!(out, "# hi\nA=\"n'1\"\nB=2\nC='3'\n");
+        assert_eq!(parse(&out).0["A"], "n'1");
     }
 }

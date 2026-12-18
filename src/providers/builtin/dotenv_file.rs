@@ -11,7 +11,7 @@ use crate::brand;
 use crate::config::Config;
 use crate::dotenv;
 use crate::output::{JigError, hint};
-use crate::paths;
+use crate::paths::{self, Project};
 use crate::worktree::expand_tilde;
 
 const KEY: &str = "secrets.dotenv-file.path";
@@ -21,7 +21,11 @@ pub struct DotenvFile;
 impl DotenvFile {
     fn path(req: &Request) -> Result<PathBuf> {
         let project = paths::project(&req.context.project_root)?;
-        let cfg = Config::load(&project)?;
+        // Global keys only: skipping the project file avoids repeating its warnings.
+        let cfg = Config::load(&Project {
+            config: None,
+            ..project
+        })?;
         let Some(p) = cfg.get_global_str(KEY) else {
             return Err(hint(
                 JigError::new("config_missing", format!("`{KEY}` is not set")).into(),

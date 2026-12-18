@@ -153,7 +153,7 @@ fn pull_dotenv_file_writes_only_example_keys_privately() {
     let env = e.read(".env");
     assert!(env.contains("# mine") && env.contains("KEEP=1"), "{env}");
     assert!(env.contains("B=old-delta-val"), "kept without --overwrite");
-    assert!(env.contains("A=\"s3cr3t-alpha\"") && env.contains("C=\"s3cr3t-charlie\""));
+    assert!(env.contains("A='s3cr3t-alpha'") && env.contains("C='s3cr3t-charlie'"));
     assert!(!env.contains("zulu"), "only example keys are written");
     let mode = std::fs::metadata(e.proj().join(".env")).unwrap();
     assert_eq!(
@@ -170,7 +170,7 @@ fn pull_dotenv_file_writes_only_example_keys_privately() {
 
     let o = e.jig(&["--json", "env", "pull", "--overwrite"]);
     assert!(o.status.success());
-    assert!(e.read(".env").contains("B=\"s3cr3t-bravo\""));
+    assert!(e.read(".env").contains("B='s3cr3t-bravo'"));
     assert!(e.read(".env").contains("# mine"));
     // second run: all unchanged, nothing written
     let v = json(&e.jig(&["--json", "env", "pull"]));
@@ -246,7 +246,7 @@ printf '{"ok":true,"result":{"values":{"A":"%s","NOT_ASKED":"s3cr3t-charlie"}}}\
     assert_eq!(v["missing"], serde_json::json!(["B"]));
     let env = e.read(".env");
     assert!(
-        env.contains("A=\"s3cr3t-bravo\"") && !env.contains("NOT_ASKED"),
+        env.contains("A='s3cr3t-bravo'") && !env.contains("NOT_ASKED"),
         "{env}"
     );
     // stderr passthrough is the provider's own; values never appear on stdout
@@ -290,4 +290,55 @@ fn no_provider_configured_errors_without_a_tty() {
     let o = e.jig(&["--json", "env", "pull"]);
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(json(&o)["error"]["code"], "config_missing");
+}
+
+#[test]
+fn template_secrets_provider_is_rejected() {
+    let e = Env::new();
+    e.write(".env.example", "A=\n");
+    e.global("[providers.secrets.tpl]\npull = [\"echo\", \"s3cr3t-alpha\"]\n");
+    let o = e.jig(&["--json", "env", "pull", "--provider", "tpl"]);
+    assert_eq!(o.status.code(), Some(2));
+    let v = json(&o);
+    assert_eq!(v["error"]["code"], "usage");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("exec protocol")
+    );
+    assert!(!e.proj().join(".env").exists());
+}
+
+#[test]
+fn crlf_input_and_loose_mode_env() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
+    e.write(".env.example", "A=\r\nB=\r\n");
+    e.write("source.env", "A=s3cr3t-alpha\r\nB=\"s3cr3t-bravo\"\r\n");
+    e.global(&format!(
+        "secrets.provider = \"dotenv-file\"\n[secrets.dotenv-file]\npath = \"{}\"\n",
+        e.proj().join("source.env").display()
+    ));
+    e.write(".env", "KEEP=1\r\n");
+    let p = e.proj().join(".env");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let v = json(&e.jig(&["--json", "env", "pull"]));
+    assert_eq!(v["added"], serde_json::json!(["A", "B"]));
+    let env = e.read(".env");
+    assert!(
+        env.contains("A='s3cr3t-alpha'\n") && env.contains("B='s3cr3t-bravo'\n"),
+        "{env:?}"
+    );
+    assert!(!env.contains('\r') || env.contains("KEEP=1"));
+    assert_eq!(
+        std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let tmp: Vec<_> = std::fs::read_dir(e.proj())
+        .unwrap()
+        .filter_map(|f| f.ok()?.file_name().into_string().ok())
+        .filter(|n| n.contains("jig-tmp"))
+        .collect();
+    assert!(tmp.is_empty(), "{tmp:?}");
 }

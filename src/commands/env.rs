@@ -182,16 +182,25 @@ fn pull(
         }
     };
     let (prov, _) = providers::resolve(&cfg, project, ctx, Kind::Secrets, &name)?;
+    // A template inherits stdout, so values would reach the terminal and never jig.
+    if prov.as_template().is_some() {
+        return Err(JigError::new(
+            "usage",
+            format!(
+                "secrets provider `{name}` is a command template; secrets providers must speak the exec protocol; see docs/protocol.md"
+            ),
+        )
+        .into());
+    }
     let mut params = json!({ "keys": keys });
     if let Some(e) = &env {
         params["env"] = json!(e);
     }
-    // `pull` only reads, so the provider is called for real; --dry-run only stops our write.
     let req = Request::new(
         Kind::Secrets,
         "pull",
         params,
-        Context::new(ctx, project, false),
+        Context::new(ctx, project, dry_run),
     );
     let called = prov.call(&req);
     prov.take_events();
@@ -199,7 +208,8 @@ fn pull(
 
     let target: PathBuf = project.root.join(".env");
     dotenv::refuse_symlink(&target)?; // raised before the dry-run too
-    let existing = dotenv::read(&target)?.unwrap_or_default();
+    let text = dotenv::read_text(&target)?.unwrap_or_default();
+    let existing = dotenv::parse_warn(&target, &text);
     let values = result.get("values").and_then(Value::as_object);
     let (mut set, mut added, mut changed, mut unchanged, mut missing) =
         (BTreeMap::new(), vec![], vec![], vec![], vec![]);
@@ -226,7 +236,6 @@ fn pull(
     }
     let written = !dry_run && !set.is_empty();
     if written {
-        let text = std::fs::read_to_string(&target).unwrap_or_default();
         dotenv::write_private(&target, &dotenv::apply(&text, &set))?;
     }
     let doc = json!({
