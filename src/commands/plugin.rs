@@ -214,9 +214,18 @@ fn build(m: &Manifest, dir: &Path) -> Result<()> {
     .with_context(|| format!("building plugin `{}`", m.name))
 }
 
-/// Is `link` a symlink into the plugin whose (canonical) source dir is `root`?
+/// Is `link` a symlink into the plugin whose (canonical) source dir is `root`? The target is
+/// resolved against the link's dir and canonicalised (its parent, if the target itself is gone).
 fn links_into(link: &Path, root: &Path) -> bool {
-    std::fs::read_link(link).is_ok_and(|t| t.starts_with(root))
+    let Ok(t) = std::fs::read_link(link) else {
+        return false;
+    };
+    let t = link.parent().map_or(t.clone(), |d| d.join(&t));
+    let resolved = t.canonicalize().ok().or_else(|| {
+        let parent = t.parent()?.canonicalize().ok()?;
+        Some(parent.join(t.file_name()?))
+    });
+    resolved.is_some_and(|r| r.starts_with(root))
 }
 
 /// Link (unix) or copy (elsewhere) each bin into the plugin bin dir, after checking it resolves
@@ -246,15 +255,24 @@ fn link_bins(m: &Manifest, dir: &Path) -> Result<Vec<PathBuf>> {
                     m.name
                 );
             }
-            if exists {
-                std::fs::remove_file(&link)?;
-            } else {
+            // Made at a temp name and renamed over, so a failure never leaves the bin missing.
+            let tmp = bins.join(format!(
+                ".{}.tmp-{}",
+                link.file_name().expect("file").to_string_lossy(),
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&tmp);
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(&target, &tmp);
+            #[cfg(not(unix))]
+            let made = std::fs::copy(&target, &tmp).map(|_| ());
+            if let Err(e) = made.and_then(|()| std::fs::rename(&tmp, &link)) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+            if !exists {
                 created.push(link.clone());
             }
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&target, &link)?;
-            #[cfg(not(unix))]
-            std::fs::copy(&target, &link)?;
             out.push(link);
         }
         Ok(())
@@ -435,4 +453,26 @@ fn update(ctx: &Ctx, name: Option<&str>, dry_run: bool) -> Result<()> {
     emit(ctx, &serde_json::json!({ "updated": updated }), || {
         format!("Updated {} plugin(s)\n", updated.len())
     })
+}
+
+#[cfg(all(test, unix))]
+mod link_tests {
+    use super::links_into;
+
+    #[test]
+    fn relative_and_dangling_links_resolve_against_the_link_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let (plug, other, bin) = (base.join("src/p"), base.join("src/q"), base.join("bin"));
+        for p in [&plug, &other, &bin] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        std::fs::write(plug.join("jig-x"), "").unwrap();
+        std::os::unix::fs::symlink("../src/p/jig-x", bin.join("rel")).unwrap();
+        std::os::unix::fs::symlink("../src/p/gone", bin.join("dangling")).unwrap();
+        std::os::unix::fs::symlink("../src/p/../q/jig-y", bin.join("escape")).unwrap();
+        assert!(links_into(&bin.join("rel"), &plug));
+        assert!(links_into(&bin.join("dangling"), &plug));
+        assert!(!links_into(&bin.join("escape"), &plug));
+    }
 }
