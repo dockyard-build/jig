@@ -34,10 +34,15 @@ pub fn run(ctx: &Ctx, dry_run: bool) -> Result<()> {
         );
     }
     let root = project.root;
-    let mut found = find(&root)?;
+    let found = find(&root)?;
     // Anything git tracks is source, not output.
-    let tracked = tracked(&root, &found)?;
-    found.retain(|(p, _)| !tracked.iter().any(|t| t.starts_with(p)));
+    let mut kept = Vec::with_capacity(found.len());
+    for f in found {
+        if !is_tracked(&root, &f.0)? {
+            kept.push(f);
+        }
+    }
+    let found = kept;
     let total: u64 = found.iter().map(|(_, s)| s).sum();
     let listing = || -> String {
         found
@@ -94,33 +99,32 @@ pub fn run(ctx: &Ctx, dry_run: bool) -> Result<()> {
     )
 }
 
-/// The tracked files at or under any of `found`.
-fn tracked(root: &Path, found: &[(PathBuf, u64)]) -> Result<Vec<PathBuf>> {
-    if found.is_empty() {
-        return Ok(vec![]);
+/// Does git track `path` (a file, or anything under a dir)? Asked per path, case-insensitively,
+/// so a tracked `Build/` on a case-insensitive disk still counts and no symlink is resolved.
+fn is_tracked(root: &Path, path: &Path) -> Result<bool> {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return Ok(true); // not ours to judge: keep it
+    };
+    let mut spec = format!(":(icase){}", rel.to_string_lossy());
+    if path.is_dir() {
+        spec.push('/');
     }
-    let mut args = vec!["ls-files", "--full-name", "--"];
-    let rels: Vec<String> = found
-        .iter()
-        .filter_map(|(p, _)| p.strip_prefix(root).ok())
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    args.extend(rels.iter().map(String::as_str));
-    let top = git(&["rev-parse", "--show-toplevel"], root)?;
-    Ok(git(&args, root)?
-        .lines()
-        .map(|l| Path::new(&top).join(l))
-        .map(|p| p.canonicalize().unwrap_or(p))
-        .collect())
+    Ok(!git(&["ls-files", "--", &spec], root)?.is_empty())
 }
 
 /// Plausible top-level artifact dirs plus .DS_Store files anywhere below `root`, with sizes.
 fn find(root: &Path) -> Result<Vec<(PathBuf, u64)>> {
     let mut found = Vec::new();
-    for (name, sibling) in ARTIFACT_DIRS {
-        let path = root.join(name);
-        // symlink_metadata: a symlinked node_modules is skipped, not followed.
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) && root.join(sibling).is_file() {
+    // The on-disk name must match exactly: on a case-insensitive disk `build` would open `Build`.
+    for entry in fs::read_dir(root).with_context(|| format!("reading {}", root.display()))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((_, sibling)) = ARTIFACT_DIRS.iter().find(|(a, _)| name == *a) else {
+            continue;
+        };
+        // file_type doesn't follow symlinks: a symlinked node_modules is skipped.
+        if entry.file_type()?.is_dir() && root.join(sibling).is_file() {
+            let path = entry.path();
             found.push((path.clone(), dir_size(&path)));
         }
     }
