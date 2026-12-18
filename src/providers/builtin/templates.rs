@@ -349,7 +349,10 @@ fn link(root: &Path, src: &Path, dst: &Path) -> Result<()> {
         std::os::unix::fs::symlink(&target, dst)?;
     }
     #[cfg(not(unix))]
-    eprintln!("warning: skipping symlink {} on this OS", src.display());
+    {
+        let _ = dst;
+        eprintln!("warning: skipping symlink {} on this OS", src.display());
+    }
     Ok(())
 }
 

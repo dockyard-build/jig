@@ -6,7 +6,6 @@ rust-version = "1.88"
 description = "jig: run your dev life from the terminal"
 license = "MIT"
 repository = "https://github.com/sneddonisaac/thunk"
-homepage = "https://github.com/sneddonisaac/thunk"
 
 [[bin]]
 name = "jig"

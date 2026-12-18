@@ -178,13 +178,16 @@ pub fn snapshot() -> Vec<Proc> {
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     #[cfg(unix)]
     // SAFETY: getuid has no preconditions.
-    let me = Some(unsafe { libc::getuid() });
+    let me = unsafe { libc::getuid() };
+    // Only the user's own processes; elsewhere every process sysinfo can see.
+    #[cfg(unix)]
+    let mine = |p: &sysinfo::Process| p.user_id().is_some_and(|u| **u == me);
     #[cfg(not(unix))]
-    let me: Option<u32> = None;
+    let mine = |_: &sysinfo::Process| true;
     sys.processes()
         .values()
         .filter(|p| p.thread_kind().is_none() && p.status() != ProcessStatus::Zombie)
-        .filter(|p| me.is_none_or(|me| p.user_id().is_some_and(|u| **u == me)))
+        .filter(|p| mine(p))
         .map(|p| Proc {
             pid: p.pid().as_u32(),
             start: p.start_time(),

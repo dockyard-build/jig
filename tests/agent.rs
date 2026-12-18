@@ -49,8 +49,9 @@ fn fake_agent(bin: &Path, tmp: &Path, name: &str, tail: &str) {
     script(
         &bin.join(name),
         &format!(
-            r#": > "{t}/{name}.args"
-for a in "$@"; do printf '%s\0' "$a" >> "{t}/{name}.args"; done
+            r#": > "{t}/{name}.args.tmp"
+for a in "$@"; do printf '%s\0' "$a" >> "{t}/{name}.args.tmp"; done
+/bin/mv "{t}/{name}.args.tmp" "{t}/{name}.args"
 printf '%s' "$PORT" > "{t}/{name}.port"
 pwd > "{t}/{name}.pwd"
 echo "hello from {name}"

@@ -130,8 +130,10 @@ fn clean_refuses_outside_a_repo_and_spares_tracked_and_implausible_dirs() {
                 .to_string()
         })
         .collect();
-    // dist is tracked, target has no Cargo.toml beside it.
-    assert_eq!(paths, ["node_modules", "build"]);
+    // dist is tracked, target has no Cargo.toml beside it. Order follows the directory listing.
+    let mut paths = paths;
+    paths.sort();
+    assert_eq!(paths, ["build", "node_modules"]);
 
     let out = clean(&repo, &[]);
     assert_eq!(json_of(&out)["error"]["code"], "confirmation_required");
