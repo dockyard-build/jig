@@ -1,0 +1,340 @@
+//! Running an agent: in a tmux session when tmux is installed, else as a detached process.
+//! Either way the command runs under `sh -c WRAP sh <argv…>`, which records its exit code.
+//! jig owns these processes and only ever signals a pid it can prove is still the one it started.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+
+use super::launch::on_path;
+use crate::brand;
+use crate::output::JigError;
+
+/// argv arrives as positional parameters and the exit file through the environment, so nothing
+/// the task says is ever parsed by a shell.
+pub const WRAP: &str = r#""$@"; echo $? > "$JIG_EXIT_FILE""#;
+
+fn exit_env() -> String {
+    format!("{}EXIT_FILE", brand::ENV_PREFIX)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Started {
+    pub session: Option<String>,
+    pub pid: Option<u32>,
+    pub pid_id: Option<String>,
+}
+
+pub fn tmux_available() -> bool {
+    on_path("tmux")
+}
+
+/// `sh -c WRAP sh <argv…>`.
+fn wrapped(argv: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = ["sh", "-c", WRAP, "sh"].map(String::from).into();
+    v.extend(argv.iter().cloned());
+    v
+}
+
+fn tmux(args: &[&str]) -> Result<String> {
+    let out = Command::new("tmux")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .context("failed to run `tmux`")?;
+    if !out.status.success() {
+        bail!(
+            "`tmux {}` failed: {}",
+            args.first().copied().unwrap_or(""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// `=name` makes tmux match the session exactly (never `jig-x-fix-2` for `jig-x-fix`).
+fn target(session: &str) -> String {
+    format!("={session}")
+}
+
+/// The tmux argv for a new session. tmux 3.0+ runs a multi-argument command with execvp, so
+/// each argv element reaches the agent unchanged (no shell in between).
+pub fn tmux_new_args(
+    session: &str,
+    cwd: &Path,
+    env: &[(String, String)],
+    argv: &[String],
+) -> Vec<String> {
+    let mut a: Vec<String> = vec![
+        "new-session".into(),
+        "-d".into(),
+        "-s".into(),
+        session.into(),
+        "-c".into(),
+        cwd.to_string_lossy().into_owned(),
+    ];
+    for (k, v) in env {
+        a.push("-e".into());
+        a.push(format!("{k}={v}"));
+    }
+    a.push("--".into());
+    a.extend(wrapped(argv));
+    a
+}
+
+/// Start `argv` in `cwd`; output is appended to `log`, the exit code lands in `exit`.
+pub fn start(
+    session: &str,
+    cwd: &Path,
+    argv: &[String],
+    env: &[(String, String)],
+    log: &Path,
+    exit: &Path,
+) -> Result<Started> {
+    if let Some(d) = log.parent() {
+        std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+    }
+    let _ = std::fs::remove_file(exit);
+    let mut env = env.to_vec();
+    env.push((exit_env(), exit.to_string_lossy().into_owned()));
+    if tmux_available() {
+        let args = tmux_new_args(session, cwd, &env, argv);
+        tmux(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let t = target(session);
+        // ponytail: output before pipe-pane attaches isn't logged; the session keeps it.
+        let pipe = format!(
+            "cat >> {}",
+            shlex::try_quote(&log.to_string_lossy()).map_err(|e| anyhow!("{e}"))?
+        );
+        tmux(&["pipe-pane", "-t", &t, "-o", &pipe])?;
+        let pid = tmux(&["display", "-p", "-t", &t, "#{pane_pid}"])
+            .ok()
+            .and_then(|s| s.parse().ok());
+        return Ok(Started {
+            session: Some(session.into()),
+            pid,
+            pid_id: pid.and_then(identity),
+        });
+    }
+    detached(cwd, argv, &env, log)
+}
+
+#[cfg(unix)]
+fn detached(cwd: &Path, argv: &[String], env: &[(String, String)], log: &Path) -> Result<Started> {
+    use std::os::unix::process::CommandExt;
+    let open = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .with_context(|| format!("opening {}", log.display()))
+    };
+    let w = wrapped(argv);
+    let child = Command::new(&w[0])
+        .args(&w[1..])
+        .current_dir(cwd)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(open()?)
+        .stderr(open()?)
+        .process_group(0)
+        .spawn()
+        .context("failed to start the agent")?;
+    let pid = child.id();
+    Ok(Started {
+        session: None,
+        pid: Some(pid),
+        pid_id: identity(pid),
+    })
+}
+
+#[cfg(not(unix))]
+fn detached(_: &Path, _: &[String], _: &[(String, String)], _: &Path) -> Result<Started> {
+    Err(JigError::new("unsupported_platform", "agents need tmux or a Unix system").into())
+}
+
+/// `ps` start time and command of a live, non-zombie `pid`; None when it is gone.
+pub fn identity(pid: u32) -> Option<String> {
+    let out = Command::new("ps")
+        .args([
+            "-o",
+            "stat=",
+            "-o",
+            "lstart=",
+            "-o",
+            "command=",
+            "-p",
+            &pid.to_string(),
+        ])
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let (stat, rest) = s.split_once(char::is_whitespace)?;
+    (!stat.starts_with('Z')).then(|| rest.trim().to_string())
+}
+
+/// Is `pid` still the process recorded as `pid_id`?
+pub fn ours(pid: Option<u32>, pid_id: Option<&str>) -> bool {
+    match (pid, pid_id) {
+        (Some(p), Some(id)) if p > 1 && p != std::process::id() => {
+            identity(p).as_deref() == Some(id)
+        }
+        _ => false,
+    }
+}
+
+pub fn session_alive(session: &str) -> bool {
+    tmux_available() && tmux(&["has-session", "-t", &target(session)]).is_ok()
+}
+
+#[cfg(unix)]
+fn signal_group(pid: u32, sig: i32) {
+    // The runtime made the agent a process-group (or session) leader; fall back to the pid.
+    // SAFETY: kill(2) has no memory-safety preconditions.
+    unsafe {
+        if libc::kill(-(pid as i32), sig) != 0 {
+            libc::kill(pid as i32, sig);
+        }
+    }
+}
+
+/// Stop the agent; true if something was running. Re-checks the pid's identity before every
+/// signal, so a pid reused by another process is never touched.
+pub fn stop(session: Option<&str>, pid: Option<u32>, pid_id: Option<&str>) -> Result<bool> {
+    let mut was = false;
+    if let Some(s) = session
+        && session_alive(s)
+    {
+        was = true;
+        let _ = tmux(&["kill-session", "-t", &target(s)]);
+    }
+    #[cfg(unix)]
+    for (sig, tries) in [(libc::SIGTERM, 30), (libc::SIGKILL, 10)] {
+        if !ours(pid, pid_id) {
+            return Ok(was);
+        }
+        was = true;
+        signal_group(pid.expect("ours() checked"), sig);
+        for _ in 0..tries {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if !ours(pid, pid_id) {
+                return Ok(was);
+            }
+        }
+    }
+    if ours(pid, pid_id) {
+        return Err(JigError::new(
+            "kill_failed",
+            format!("pid {} is still running", pid.unwrap_or(0)),
+        )
+        .into());
+    }
+    Ok(was)
+}
+
+/// The exit code the wrapper recorded, if the agent has exited.
+pub fn exit_code(exit: &Path) -> Option<i32> {
+    std::fs::read_to_string(exit).ok()?.trim().parse().ok()
+}
+
+/// Replace this process with `tmux attach` (or `switch-client` inside tmux).
+pub fn attach(session: &str) -> Result<()> {
+    let verb = if std::env::var_os("TMUX").is_some() {
+        "switch-client"
+    } else {
+        "attach"
+    };
+    let mut cmd = Command::new("tmux");
+    cmd.args([verb, "-t", &target(session)]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let e = cmd.exec();
+        Err(anyhow!("failed to run `tmux`: {e}"))
+    }
+    #[cfg(not(unix))]
+    {
+        let s = cmd.status()?;
+        if !s.success() {
+            bail!("tmux {verb} failed");
+        }
+        Ok(())
+    }
+}
+
+/// The last `n` lines of the log.
+pub fn tail(log: &Path, n: usize) -> Result<String> {
+    let s = match std::fs::read(log) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", log.display())),
+    };
+    let lines: Vec<&str> = s.lines().collect();
+    let mut out = lines[lines.len().saturating_sub(n)..].join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Print what is appended to the log from byte `from` on, until interrupted.
+pub fn follow(log: &PathBuf, mut from: u64) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    loop {
+        if let Ok(mut f) = std::fs::File::open(log) {
+            let len = f.metadata()?.len();
+            if len < from {
+                from = 0; // truncated
+            }
+            f.seek(SeekFrom::Start(from))?;
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf)?;
+            from += buf.len() as u64;
+            let mut out = std::io::stdout().lock();
+            out.write_all(&buf)?;
+            out.flush()?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tmux_args_keep_each_element() {
+        let task = "it's \"$(rm -rf /)\" `x`\nnext";
+        let a = tmux_new_args(
+            "jig-r-n",
+            Path::new("/w"),
+            &[("PORT".into(), "4000".into())],
+            &["claude".into(), task.into()],
+        );
+        let at = a.iter().position(|x| x == "--").unwrap();
+        assert_eq!(
+            &a[..at],
+            [
+                "new-session",
+                "-d",
+                "-s",
+                "jig-r-n",
+                "-c",
+                "/w",
+                "-e",
+                "PORT=4000"
+            ]
+        );
+        assert_eq!(&a[at + 1..], ["sh", "-c", WRAP, "sh", "claude", task]);
+    }
+
+    #[test]
+    fn our_own_pid_is_never_ours() {
+        let me = std::process::id();
+        assert!(!ours(Some(me), identity(me).as_deref()));
+        assert!(!ours(Some(1), Some("x")));
+        assert!(!ours(None, Some("x")));
+    }
+}

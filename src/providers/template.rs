@@ -201,6 +201,22 @@ impl Template {
         }
     }
 
+    /// The environment `op` would run with: `JIG_VAR_*` for `{ sh = … }` ops, else nothing.
+    pub fn env(&self, req: &Request) -> Result<Vec<(String, String)>> {
+        let sh = self
+            .ops
+            .get(&req.op)
+            .and_then(|v| v.as_table())
+            .is_some_and(|t| t.contains_key("sh"));
+        if !sh {
+            return Ok(vec![]);
+        }
+        Ok(vars(req)?
+            .iter()
+            .filter_map(|(k, v)| Some((env_name(k), scalar(v)?)))
+            .collect())
+    }
+
     fn what(&self, op: &str) -> String {
         format!("{} provider `{}` op `{op}`", self.kind, self.name)
     }
@@ -248,11 +264,7 @@ impl Template {
         }
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(script).arg("sh").args(args(req)?);
-        for (k, v) in vars(req)? {
-            if let Some(v) = scalar(&v) {
-                cmd.env(env_name(&k), v);
-            }
-        }
+        cmd.envs(self.env(req)?);
         self.run(cmd, req)
     }
 }
@@ -268,6 +280,10 @@ impl Provider for Template {
 
     fn ops(&self) -> Vec<String> {
         self.ops.keys().cloned().collect()
+    }
+
+    fn as_template(&self) -> Option<&Template> {
+        Some(self)
     }
 
     fn call(&self, req: &Request) -> Result<Value> {

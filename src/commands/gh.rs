@@ -53,36 +53,31 @@ pub fn pr(ctx: &Ctx, o: PrOpts) -> Result<()> {
             || format!("would push {branch} and open a PR against {base}\n"),
         );
     }
-    eprintln!("pushing {branch}");
-    run_git(&["push", "-u", "origin", &branch], &root)?;
-    let open = [
-        "pr",
-        "list",
-        "--head",
-        &branch,
-        "--state",
-        "open",
-        "--json",
-        "url",
-        "--jq",
-        ".[0].url // empty",
-    ];
-    if let Ok(url) = git::gh(&root, &open) {
-        if !url.is_empty() && url != "null" {
-            return emit(ctx, &json!({"url": url, "created": false}), || {
-                format!("{url}\n")
-            });
-        }
-    }
-    let mut args = vec!["pr", "create", "--fill", "--base", &base];
-    if o.draft {
-        args.push("--draft");
-    }
-    let out = git::gh(&root, &args)?;
-    let url = out.lines().last().unwrap_or("").trim().to_string();
-    emit(ctx, &json!({"url": url, "created": true}), || {
+    let (url, created) = push_and_open(&root, &branch, &base, o.draft)?;
+    emit(ctx, &json!({"url": url, "created": created}), || {
         format!("{url}\n")
     })
+}
+
+/// Push `branch` from `root` (a checkout or worktree) and open a PR against `base`, or return
+/// the one already open. Returns (url, created).
+pub fn push_and_open(
+    root: &std::path::Path,
+    branch: &str,
+    base: &str,
+    draft: bool,
+) -> Result<(String, bool)> {
+    eprintln!("pushing {branch}");
+    run_git(&["push", "-u", "origin", branch], root)?;
+    if let Some(url) = git::open_pr(root, branch) {
+        return Ok((url, false));
+    }
+    let mut args = vec!["pr", "create", "--fill", "--base", base];
+    if draft {
+        args.push("--draft");
+    }
+    let out = git::gh(root, &args)?;
+    Ok((out.lines().last().unwrap_or("").trim().to_string(), true))
 }
 
 fn failed(state: &str) -> bool {

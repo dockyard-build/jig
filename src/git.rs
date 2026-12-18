@@ -280,6 +280,47 @@ pub fn gh(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// A merged PR for `branch` whose head is exactly `tip` (a reused branch name doesn't count).
+pub fn pr_merged(root: &Path, branch: &str, tip: &str) -> bool {
+    gh(
+        root,
+        &[
+            "pr",
+            "list",
+            "--state",
+            "merged",
+            "--head",
+            branch,
+            "--json",
+            "number,headRefOid",
+        ],
+    )
+    .ok()
+    .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
+    .is_some_and(|v| v.iter().any(|p| p["headRefOid"].as_str() == Some(tip)))
+}
+
+/// The URL of the open PR whose head is `branch`, if there is one.
+pub fn open_pr(root: &Path, branch: &str) -> Option<String> {
+    gh(
+        root,
+        &[
+            "pr",
+            "list",
+            "--head",
+            branch,
+            "--state",
+            "open",
+            "--json",
+            "url",
+            "--jq",
+            ".[0].url // empty",
+        ],
+    )
+    .ok()
+    .filter(|u| !u.is_empty() && u != "null")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

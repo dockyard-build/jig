@@ -63,26 +63,6 @@ struct Candidate {
     squash: bool,
 }
 
-/// A merged PR for `branch` whose head is exactly the local tip (a reused name doesn't count).
-fn pr_merged(root: &std::path::Path, branch: &str, tip: &str) -> bool {
-    git::gh(
-        root,
-        &[
-            "pr",
-            "list",
-            "--state",
-            "merged",
-            "--head",
-            branch,
-            "--json",
-            "number,headRefOid",
-        ],
-    )
-    .ok()
-    .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
-    .is_some_and(|v| v.iter().any(|p| p["headRefOid"].as_str() == Some(tip)))
-}
-
 fn clean(ctx: &Ctx, root: &std::path::Path, dry_run: bool) -> Result<()> {
     let base = git::base_branch(root)?;
     let current = git::current_branch(root)?;
@@ -102,7 +82,7 @@ fn clean(ctx: &Ctx, root: &std::path::Path, dry_run: bool) -> Result<()> {
                 name: b,
                 squash: false,
             });
-        } else if gh && pr_merged(root, &b, &tip) {
+        } else if gh && git::pr_merged(root, &b, &tip) {
             doomed.push(Candidate {
                 name: b,
                 squash: true,

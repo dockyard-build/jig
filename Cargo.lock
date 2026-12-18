@@ -1317,6 +1317,7 @@ dependencies = [
  "hdrhistogram",
  "headless_chrome",
  "insta",
+ "libc",
  "predicates",
  "ratatui",
  "reqwest",

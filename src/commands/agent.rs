@@ -1,0 +1,625 @@
+//! `jig agent`: coding agents working in parallel, each in its own worktree with its own ports.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use clap::Subcommand;
+use serde_json::{Value, json};
+
+use crate::agents::launch;
+use crate::agents::status::{self, Status};
+use crate::agents::{self, Record, runtime};
+use crate::commands::gh;
+use crate::config::Config;
+use crate::output::{Ctx, JigError, emit};
+use crate::paths::{self, Project};
+use crate::providers::{Context, Kind, Request};
+use crate::util::git as run_git;
+use crate::{brand, git, ports, trust, worktree};
+
+const DEFAULT_IDLE_MINUTES: u64 = 5;
+const MERGE_METHODS: &[&str] = &["squash", "merge", "rebase"];
+
+#[derive(Subcommand)]
+pub enum Action {
+    /// Start an agent on a task in a new worktree (branch `agent/<name>`) with its own ports
+    New {
+        /// What the agent should do (passed to it as its prompt)
+        task: String,
+        /// Agent provider (default: config `agent.default`)
+        #[arg(long)]
+        agent: Option<String>,
+        /// Run unattended with the agent's headless mode
+        #[arg(long)]
+        auto: bool,
+        /// Start the branch from this ref (default: the base branch)
+        #[arg(long)]
+        from: Option<String>,
+        /// Name for the agent (default: from the task)
+        #[arg(long)]
+        name: Option<String>,
+        /// Print the plan and the command, create nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List agents with their status, changes, ports and age
+    Ls,
+    /// Attach to an agent's session (or follow its log when it runs without tmux)
+    Attach { name: String },
+    /// Print an agent's log
+    Logs {
+        name: String,
+        /// Keep printing new output until Ctrl-C
+        #[arg(short, long)]
+        follow: bool,
+        /// How many lines from the end
+        #[arg(short = 'n', long, default_value_t = 200)]
+        lines: usize,
+    },
+    /// Stop an agent (its worktree stays)
+    Stop { name: String },
+    /// Show what an agent changed compared with where it started
+    Review { name: String },
+    /// Push an agent's branch and open a pull request (needs `gh`)
+    Pr {
+        name: String,
+        /// Open the PR as a draft
+        #[arg(long)]
+        draft: bool,
+    },
+    /// Merge an agent's open pull request (`git.merge_method`, default squash; needs `gh`)
+    Merge { name: String },
+    /// Stop an agent, free its ports, remove its worktree, and delete its branch if merged
+    Rm {
+        name: String,
+        /// Remove even with uncommitted changes
+        #[arg(long)]
+        force: bool,
+        /// Also delete an unmerged branch (needs --force)
+        #[arg(long)]
+        delete_branch: bool,
+    },
+}
+
+fn project() -> Result<Project> {
+    paths::project(&std::env::current_dir()?)
+}
+
+pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
+    let project = project()?;
+    match action {
+        Action::New {
+            task,
+            agent,
+            auto,
+            from,
+            name,
+            dry_run,
+        } => new(
+            ctx,
+            &project,
+            &task,
+            agent,
+            auto,
+            from.as_deref(),
+            name,
+            dry_run,
+        ),
+        Action::Ls => ls(ctx, &project),
+        Action::Attach { name } => attach(&project, &name),
+        Action::Logs {
+            name,
+            follow,
+            lines,
+        } => {
+            let rec = agents::get(&project, &name)?;
+            let text = runtime::tail(&rec.log, lines)?;
+            if ctx.json && !follow {
+                return emit(
+                    ctx,
+                    &json!({ "name": name, "log": rec.log, "text": text }),
+                    String::new,
+                );
+            }
+            print!("{text}");
+            if follow {
+                let len = std::fs::metadata(&rec.log).map_or(0, |m| m.len());
+                runtime::follow(&rec.log, len)?;
+            }
+            Ok(())
+        }
+        Action::Stop { name } => {
+            let rec = agents::get(&project, &name)?;
+            let was = runtime::stop(rec.session.as_deref(), rec.pid, rec.pid_id.as_deref())?;
+            emit(ctx, &json!({ "name": name, "stopped": was }), || {
+                if was {
+                    format!("stopped {name}\n")
+                } else {
+                    format!("{name} was not running\n")
+                }
+            })
+        }
+        Action::Review { name } => review(ctx, &project, &name),
+        Action::Pr { name, draft } => {
+            let rec = agents::get(&project, &name)?;
+            git::require_gh()?;
+            let (url, created) = gh::push_and_open(&rec.worktree, &rec.branch, &rec.from, draft)?;
+            emit(
+                ctx,
+                &json!({ "name": name, "url": url, "created": created }),
+                || format!("{url}\n"),
+            )
+        }
+        Action::Merge { name } => merge(ctx, &project, &name),
+        Action::Rm {
+            name,
+            force,
+            delete_branch,
+        } => rm(ctx, &project, &name, force, delete_branch),
+    }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Is `name` free: no agent, branch or worktree directory uses it?
+fn free(project: &Project, cfg: &Config, existing: &[String], name: &str) -> Result<bool> {
+    let branch = agents::branch_for(name);
+    let root = worktree::main_root(project);
+    Ok(!existing.iter().any(|n| n == name)
+        && !git::git_ok(
+            &root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )?
+        && !worktree::path_for(cfg, project, &branch).exists())
+}
+
+fn pick_name(project: &Project, cfg: &Config, task: &str, name: Option<String>) -> Result<String> {
+    let existing: Vec<String> = agents::all(project)?.into_keys().collect();
+    if let Some(n) = name {
+        if !agents::valid_name(&n) {
+            return Err(JigError::new(
+                "usage",
+                format!("agent name `{n}` must be lowercase letters, digits and `-` (at most 40)"),
+            )
+            .into());
+        }
+        if !free(project, cfg, &existing, &n)? {
+            return Err(
+                JigError::new("agent_exists", format!("`{n}` is already taken"))
+                    .with_hint("pick another --name")
+                    .into(),
+            );
+        }
+        return Ok(n);
+    }
+    let base = agents::slug(task);
+    for i in 1.. {
+        let n = if i == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{i}")
+        };
+        if free(project, cfg, &existing, &n)? {
+            return Ok(n);
+        }
+    }
+    unreachable!("names run out after the integers do")
+}
+
+/// jig.toml defines commands `agent new` would run.
+fn defines_commands(project: &Project) -> Result<bool> {
+    let t = trust::load_toml(project)?;
+    let setup = t
+        .get("worktree")
+        .and_then(|w| w.as_table())
+        .is_some_and(|w| w.contains_key("setup"));
+    Ok(setup || t.contains_key("run"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn new(
+    ctx: &Ctx,
+    project: &Project,
+    task: &str,
+    agent: Option<String>,
+    auto: bool,
+    from: Option<&str>,
+    name: Option<String>,
+    dry_run: bool,
+) -> Result<()> {
+    if task.trim().is_empty() {
+        return Err(JigError::new("usage", "the task is empty").into());
+    }
+    // Before anything is created: a non-TTY on an untrusted repo fails here.
+    if !dry_run && defines_commands(project)? {
+        trust::require(ctx, project)?;
+    }
+    let mut cfg = Config::load(project)?;
+    let agent = match agent {
+        Some(a) => a,
+        None => launch::default_agent(ctx, &mut cfg, project)?,
+    };
+    let (provider, origin) = launch::resolve(ctx, &cfg, project, &agent)?;
+    let mode = launch::mode(&cfg, &agent, auto);
+    launch::check_mode(provider.as_ref(), mode)?;
+    let name = pick_name(project, &cfg, task, name)?;
+    let branch = agents::branch_for(&name);
+    let use_tmux = runtime::tmux_available();
+    let runtime_label = if use_tmux { "tmux" } else { "detached" };
+
+    if dry_run {
+        let plan = worktree::plan(project, &cfg, &branch, from, true)?;
+        let spec = launch::spec(
+            ctx,
+            &cfg,
+            project,
+            provider.as_ref(),
+            &origin,
+            task,
+            mode,
+            &plan.dir,
+            None,
+            true,
+        )?;
+        let doc = json!({
+            "dry_run": true,
+            "name": name,
+            "agent": agent,
+            "mode": mode,
+            "branch": branch,
+            "from": plan.from,
+            "worktree": plan.dir,
+            "setup": plan.setup,
+            "runtime": runtime_label,
+            "argv": spec.argv,
+        });
+        return emit(ctx, &doc, || {
+            format!(
+                "would create worktree {} on branch {branch} from {}\nwould run ({runtime_label}, {mode}): {}\n",
+                plan.dir.display(),
+                plan.from,
+                shlex::try_join(spec.argv.iter().map(String::as_str)).unwrap_or_default()
+            )
+        });
+    }
+
+    let wt = worktree::create(ctx, project, &branch, from)?;
+    let started = (|| -> Result<(Record, ports::Block)> {
+        let block = ports::block_for(project, &branch)?;
+        let spec = launch::spec(
+            ctx,
+            &cfg,
+            project,
+            provider.as_ref(),
+            &origin,
+            task,
+            mode,
+            &wt.path,
+            Some(block.base),
+            false,
+        )?;
+        let dir = agents::dir(project)?;
+        std::fs::create_dir_all(&dir)?;
+        let log = dir.join(format!("{name}.log"));
+        let mut env = ports::env(&block);
+        env.extend(spec.env.iter().cloned());
+        if spec.prompt_file {
+            let f = dir.join(format!("{name}.prompt"));
+            std::fs::write(&f, task)?;
+            env.push((
+                format!("{}PROMPT_FILE", brand::ENV_PREFIX),
+                f.to_string_lossy().into_owned(),
+            ));
+        }
+        let cwd = spec.cwd.clone().unwrap_or_else(|| wt.path.clone());
+        let rec_exit = log.with_extension("exit");
+        let s = runtime::start(
+            &agents::session_name(project, &name),
+            &cwd,
+            &spec.argv,
+            &env,
+            &log,
+            &rec_exit,
+        )?;
+        let rec = Record {
+            agent: agent.clone(),
+            mode,
+            branch: branch.clone(),
+            worktree: wt.path.clone(),
+            session: s.session,
+            pid: s.pid,
+            pid_id: s.pid_id,
+            log,
+            created_at: worktree::now_rfc3339(),
+            created_unix: now_unix(),
+            task: task.to_string(),
+            from: wt.from.clone(),
+        };
+        agents::insert(project, &name, &rec)?;
+        Ok((rec, block))
+    })();
+    let (rec, block) = match started {
+        Ok(x) => x,
+        Err(e) => {
+            // Nothing is running: don't leave a worktree and port block behind.
+            if let Err(e2) = worktree::remove_with(ctx, project, &branch, true, false, false) {
+                eprintln!("warning: couldn't remove {}: {e2:#}", wt.path.display());
+            }
+            return Err(e);
+        }
+    };
+    let attach = format!("{} agent attach {name}", brand::BIN);
+    let mut v = serde_json::to_value(&rec)?;
+    v["name"] = json!(name);
+    v["ports"] = json!(block);
+    v["attach"] = json!(attach);
+    emit(ctx, &v, || {
+        format!(
+            "started {name} ({agent}, {mode})\nworktree: {}\nports: {}\nattach: {attach}\n",
+            rec.worktree.display(),
+            block.range()
+        )
+    })
+}
+
+fn idle(cfg: &Config) -> Duration {
+    let mins = cfg
+        .get_str("agent.idle_minutes")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_IDLE_MINUTES);
+    Duration::from_secs(mins * 60)
+}
+
+fn age(secs: u64) -> String {
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86_400),
+    }
+}
+
+fn status_of(ctx: &Ctx, cfg: &Config, project: &Project, rec: &Record) -> Status {
+    let resolved = launch::resolve(ctx, cfg, project, &rec.agent).ok();
+    let req = |params: Value| {
+        Request::new(
+            Kind::Agent,
+            "status",
+            params,
+            Context::new(ctx, project, false),
+        )
+    };
+    status::status(
+        rec,
+        resolved.as_ref().map(|(p, o)| (p.as_ref(), o)),
+        req,
+        idle(cfg),
+    )
+}
+
+fn ls(ctx: &Ctx, project: &Project) -> Result<()> {
+    let cfg = Config::load(project)?;
+    let blocks = ports::blocks(project).unwrap_or_default();
+    let now = now_unix();
+    let rows: Vec<Value> = agents::all(project)?
+        .into_iter()
+        .map(|(name, rec)| {
+            let st = status_of(ctx, &cfg, project, &rec);
+            let changed = git::changes(&rec.worktree).ok().map(|c| c.len());
+            let block = blocks
+                .iter()
+                .find(|(n, _)| *n == rec.branch)
+                .map(|(_, b)| *b);
+            json!({
+                "name": name,
+                "agent": rec.agent,
+                "mode": rec.mode,
+                "branch": rec.branch,
+                "status": st.state,
+                "detail": st.detail,
+                "changed": changed,
+                "ports": block,
+                "age_secs": now.saturating_sub(rec.created_unix),
+                "worktree": rec.worktree,
+                "session": rec.session,
+                "pid": rec.pid,
+            })
+        })
+        .collect();
+    emit(ctx, &json!({ "agents": rows }), || {
+        if rows.is_empty() {
+            return "no agents\n".into();
+        }
+        rows.iter()
+            .map(|r| {
+                format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    r["name"].as_str().unwrap_or(""),
+                    r["agent"].as_str().unwrap_or(""),
+                    r["mode"].as_str().unwrap_or(""),
+                    r["branch"].as_str().unwrap_or(""),
+                    r["status"].as_str().unwrap_or(""),
+                    r["changed"]
+                        .as_u64()
+                        .map_or("?".into(), |n| format!("{n} changed")),
+                    r["ports"]["base"].as_u64().map_or("-".into(), |b| format!(
+                        "{b}-{}",
+                        b + r["ports"]["size"].as_u64().unwrap_or(1) - 1
+                    )),
+                    age(r["age_secs"].as_u64().unwrap_or(0)),
+                )
+            })
+            .collect()
+    })
+}
+
+fn attach(project: &Project, name: &str) -> Result<()> {
+    let rec = agents::get(project, name)?;
+    if let Some(s) = &rec.session {
+        if runtime::session_alive(s) {
+            return runtime::attach(s);
+        }
+        eprintln!("{name}'s tmux session has ended; its log:");
+        print!("{}", runtime::tail(&rec.log, 200)?);
+        return Ok(());
+    }
+    eprintln!(
+        "{name} runs without tmux; following {} (Ctrl-C to stop)",
+        rec.log.display()
+    );
+    runtime::follow(&rec.log, 0)
+}
+
+fn review(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
+    let rec = agents::get(project, name)?;
+    let range = format!("{}...HEAD", rec.from);
+    let stat = run_git(&["diff", "--stat", &range], &rec.worktree)?;
+    let files: Vec<String> = run_git(&["diff", "--name-only", &range], &rec.worktree)?
+        .lines()
+        .map(String::from)
+        .collect();
+    let uncommitted: Vec<String> = git::changes(&rec.worktree)?
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    let doc = json!({
+        "name": name,
+        "base": rec.from,
+        "stat": stat,
+        "files": files,
+        "uncommitted": uncommitted,
+    });
+    emit(ctx, &doc, || {
+        let mut s = String::new();
+        if stat.is_empty() {
+            s += &format!("no commits since {}\n", rec.from);
+        } else {
+            s += &format!("{stat}\n");
+        }
+        if !uncommitted.is_empty() {
+            s += &format!("uncommitted: {}\n", uncommitted.join(", "));
+        }
+        s
+    })
+}
+
+fn merge(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
+    let rec = agents::get(project, name)?;
+    git::require_gh()?;
+    let cfg = Config::load(project)?;
+    let method = cfg
+        .get_str("git.merge_method")
+        .unwrap_or_else(|| "squash".into());
+    if !MERGE_METHODS.contains(&method.as_str()) {
+        return Err(JigError::new(
+            "invalid_config",
+            format!(
+                "git.merge_method must be one of {}",
+                MERGE_METHODS.join(", ")
+            ),
+        )
+        .into());
+    }
+    let root = worktree::main_root(project);
+    let Some(url) = git::open_pr(&root, &rec.branch) else {
+        return Err(
+            JigError::new("no_pr", format!("{name} has no open pull request"))
+                .with_hint(format!("{} agent pr {name}", brand::BIN))
+                .into(),
+        );
+    };
+    git::gh(
+        &root,
+        &[
+            "pr",
+            "merge",
+            &url,
+            &format!("--{method}"),
+            "--delete-branch",
+        ],
+    )?;
+    emit(
+        ctx,
+        &json!({ "name": name, "url": url, "method": method }),
+        || format!("merged {url}\n"),
+    )
+}
+
+fn rm(ctx: &Ctx, project: &Project, name: &str, force: bool, delete_branch: bool) -> Result<()> {
+    if delete_branch && !force {
+        return Err(JigError::new("usage", "--delete-branch needs --force").into());
+    }
+    let rec = agents::get(project, name)?;
+    let root = worktree::main_root(project);
+    let wt_exists = worktree::find(project, &rec.branch).is_ok();
+    // Refuse (dirty, or you're inside it) before stopping anything.
+    if wt_exists {
+        worktree::remove_with(ctx, project, &rec.branch, force, true, true)?;
+    }
+    runtime::stop(rec.session.as_deref(), rec.pid, rec.pid_id.as_deref())?;
+    if wt_exists {
+        worktree::remove_with(ctx, project, &rec.branch, force, true, false)?;
+    } else {
+        ports::release(project, &rec.branch)?;
+    }
+
+    let b = &rec.branch;
+    let tip = git::rev_parse(&root, &format!("refs/heads/{b}")).ok();
+    let base = git::base_branch(&root).ok();
+    let git_merged = tip.is_some()
+        && [Some(rec.from.as_str()), base.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|into| git::is_merged(&root, b, into).unwrap_or(false));
+    let pr_merged = !git_merged
+        && git::gh_available()
+        && tip.as_deref().is_some_and(|t| git::pr_merged(&root, b, t));
+    let branch_deleted = if tip.is_none() {
+        false
+    } else if git_merged || pr_merged || delete_branch {
+        // -D only where git can't see the merge (squash) or you asked; else git re-checks.
+        let flag = if git_merged { "-d" } else { "-D" };
+        match run_git(&["branch", flag, b], &root) {
+            Ok(_) => true,
+            Err(e) => {
+                eprintln!("kept branch {b}: {e:#}");
+                false
+            }
+        }
+    } else {
+        eprintln!(
+            "kept branch {b}: not merged (`{} agent pr {name}` opens a PR; `--force --delete-branch` deletes it)",
+            brand::BIN
+        );
+        false
+    };
+    agents::remove(project, name)?;
+    if let Some(d) = rec.log.parent() {
+        for ext in ["log", "exit", "prompt"] {
+            let _ = std::fs::remove_file(d.join(format!("{name}.{ext}")));
+        }
+    }
+    emit(
+        ctx,
+        &json!({ "removed": name, "branch": b, "branch_deleted": branch_deleted }),
+        || {
+            format!(
+                "removed {name}{}\n",
+                if branch_deleted {
+                    format!(" and branch {b}")
+                } else {
+                    String::new()
+                }
+            )
+        },
+    )
+}

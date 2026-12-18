@@ -73,7 +73,7 @@ pub struct Removed {
     pub branch_deleted: bool,
 }
 
-fn main_root(project: &Project) -> PathBuf {
+pub(crate) fn main_root(project: &Project) -> PathBuf {
     project
         .common_dir
         .as_deref()
@@ -428,6 +428,7 @@ pub fn list(project: &Project) -> Result<Vec<WorktreeInfo>> {
         eprintln!("warning: port blocks: {e:#}");
         Vec::new()
     });
+    let agents = crate::agents::all(project).unwrap_or_default();
     let mut out = Vec::new();
     for (i, w) in git::worktree_list(&root)?.into_iter().enumerate() {
         let path = canon(&w.path);
@@ -454,6 +455,8 @@ pub fn list(project: &Project) -> Result<Vec<WorktreeInfo>> {
         } else {
             name.clone()
         };
+        let agent = crate::agents::by_worktree(&agents, &path)
+            .map(|(n, r)| serde_json::json!({ "name": n, "agent": r.agent, "mode": r.mode }));
         out.push(WorktreeInfo {
             name,
             dirty: if exists {
@@ -471,7 +474,7 @@ pub fn list(project: &Project) -> Result<Vec<WorktreeInfo>> {
             managed: managed.is_some(),
             main: i == 0,
             ports: blocks.iter().find(|(n, _)| *n == port_key).map(|(_, b)| *b),
-            agent: None,
+            agent,
         });
     }
     Ok(out)
@@ -612,7 +615,7 @@ pub fn prune(project: &Project, dry_run: bool) -> Result<Vec<String>> {
     Ok(gone)
 }
 
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);

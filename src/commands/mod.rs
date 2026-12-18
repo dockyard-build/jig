@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod branch;
 pub mod clean;
 pub mod clone;

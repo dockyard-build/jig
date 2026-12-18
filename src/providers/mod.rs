@@ -109,6 +109,10 @@ pub trait Provider {
     fn take_events(&self) -> Vec<serde_json::Value> {
         Vec::new()
     }
+    /// The template behind this provider, for callers that need its command without running it.
+    fn as_template(&self) -> Option<&template::Template> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

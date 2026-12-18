@@ -1,7 +1,7 @@
 # jig provider protocol (version 1)
 
 Providers are pluggable backends for jig's built-in commands: where `jig deploy` deploys to,
-which coding agent the upcoming `jig agent` commands launch, where `jig start` gets templates, and so on.
+which coding agent `jig agent` launches, where `jig start` gets templates, and so on.
 This document is the contract for writing one.
 
 There are two forms with the same semantics:
@@ -16,7 +16,7 @@ There are two forms with the same semantics:
 | kind        | ops jig calls                                   | notes |
 |-------------|-------------------------------------------------|-------|
 | `deploy`    | `deploy`, `status`, `wait`, `logs`, `rollback`  | `wait` and `deploy` may stream progress events. |
-| `agent`     | `launch`, `status`                              | `launch` returns a launch spec (`argv`, `env`, `cwd`, `prompt_file`, `mode`) that jig runs itself; providers never manage processes. `status` is optional. Result shapes are pinned when agents ship. |
+| `agent`     | `launch`, `status`                              | `launch` returns a launch spec that jig runs itself; providers never manage processes. `status` is optional. See [Agent providers](#agent-providers). |
 | `template`  | `list`, `create`                                | Provisional until `jig start` templates ship. |
 | `secrets`   | `pull`, `list`                                  | Provisional until `jig env` ships. |
 | `toolchain` | `check`, `install`                              | Provisional until `jig doctor --fix` ships. |
@@ -194,6 +194,91 @@ command's `exit_code` is non-zero or `null`, still printing the result.
 Put the executable on `PATH`, or ship it as a plugin: a directory with a `plugin.toml` whose
 `bin` lists `jig-provider-<kind>-<name>`, installed with `jig plugin install`. The Rust
 skeleton includes one.
+
+## Agent providers
+
+`jig agent new "<task>"` creates a worktree on branch `agent/<name>`, gives it a port block,
+asks the agent provider how to launch the agent, and runs it. jig owns the process: it starts
+it, logs it, tracks it and stops it.
+
+### `launch`
+
+Params:
+
+```json
+{"prompt": "Fix the login bug", "mode": "supervised", "worktree": "/src/app.worktrees/agent-fix-the-login-bug", "port": 4010}
+```
+
+- `mode` is `"supervised"` (an interactive session you attach to and approve) or `"auto"`
+  (unattended, with the agent's own pre-approved permission mode). A provider that can't do
+  a mode fails with code `unsupported_mode`.
+- `port` is the first port of the worktree's block (`null` under `--dry-run`, when nothing is
+  allocated). The agent also gets `PORT` and `JIG_PORT_0`… in its environment.
+
+Result:
+
+```json
+{"argv": ["my-agent", "--task", "Fix the login bug"], "env": {"K": "v"}, "cwd": "/path", "prompt_file": false}
+```
+
+- `argv` (required) is run as-is, never through a shell; keep the prompt one element.
+- `env` (optional) is added to the agent's environment.
+- `cwd` (optional) defaults to the worktree.
+- `prompt_file` (optional): when true, jig writes the prompt to a file and passes its path
+  as `JIG_PROMPT_FILE`.
+
+Template providers can't branch on `mode`, so they define one op per mode instead of
+`launch`; jig calls `launch_<mode>` and treats a missing one as `unsupported_mode`:
+
+```toml
+[providers.agent.mine]
+launch_supervised = ["my-agent", "{{prompt}}"]
+launch_auto = ["my-agent", "--yes", "{{prompt}}"]
+```
+
+`{{prompt}}`, `{{mode}}`, `{{worktree}}` and `{{port}}` are available. jig doesn't run the
+template's command itself (as it would for `deploy`): it launches it as the agent.
+
+The built-in `claude`, `codex` and `aider` providers are templates like this:
+
+| agent    | supervised                        | auto                                                     |
+|----------|-----------------------------------|----------------------------------------------------------|
+| `claude` | `claude <prompt>`                 | `claude -p <prompt> --permission-mode acceptEdits`       |
+| `codex`  | `codex <prompt>`                  | `codex exec <prompt>`                                    |
+| `aider`  | `aider --message <prompt>`        | `aider --message <prompt> --yes-always`                  |
+
+Global config `agent.<name>.cmd` replaces the program (the first element) of a built-in, and
+`agent.<name>.auto = true` makes `--auto` the default for that agent. `agent.default` picks the
+agent when `--agent` isn't given.
+
+### `status` (optional)
+
+Params `{"pid": 1234, "log_path": "/…/agents/<repo>/<name>.log"}` (`pid` is `null` once the
+agent has exited). Result `{"state": "working" | "waiting" | "done" | "failed", "detail": "…"}`.
+jig only asks executable providers that list `status` in `--jig-describe`. Without it (or when
+the answer is unusable) jig decides:
+
+- the process (or tmux session) is gone: `done` if it exited 0, else `failed`;
+- supervised and the log hasn't grown for `agent.idle_minutes` (default 5): `waiting`;
+- otherwise `working`.
+
+### How jig runs the agent
+
+- With `tmux` (3.0 or later) on `PATH`: a detached session `jig-<repo>-<name>` in the
+  worktree, environment passed with `-e`, output appended to the log with `pipe-pane`.
+  `jig agent attach <name>` attaches to it.
+- Without tmux: a detached process in its own process group, stdin closed, stdout and stderr
+  appended to the log. `jig agent attach <name>` follows the log.
+- Either way the command runs as `sh -c '"$@"; echo $? > "$JIG_EXIT_FILE"' sh <argv…>`: the
+  argv are positional parameters, so the task is never parsed by a shell, and the exit code
+  is recorded next to the log.
+- Logs live in `~/.local/state/jig/agents/<repo-id>/<name>.log`; the agents themselves in
+  `~/.local/state/jig/agents.json`, keyed by repo and name.
+- `jig agent stop` kills the tmux session or signals the process group (SIGTERM, then
+  SIGKILL), but only while the pid still has the start time and command jig recorded at
+  launch; a pid the system has reused is never signalled.
+- `jig agent review <name>` shows the diff stat against where the agent started and its
+  uncommitted files. Running the project's checks there comes with `jig check`.
 
 ## Versioning
 
