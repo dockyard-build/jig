@@ -57,7 +57,12 @@ pub enum Action {
         lines: usize,
     },
     /// Stop an agent (its worktree stays)
-    Stop { name: String },
+    Stop {
+        name: String,
+        /// Show what would happen, change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Show what an agent changed compared with where it started
     Review { name: String },
     /// Push an agent's branch and open a pull request (needs `gh`)
@@ -66,9 +71,17 @@ pub enum Action {
         /// Open the PR as a draft
         #[arg(long)]
         draft: bool,
+        /// Show what would happen, change nothing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Merge an agent's open pull request (`git.merge_method`, default squash; needs `gh`)
-    Merge { name: String },
+    Merge {
+        name: String,
+        /// Show what would happen, change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Stop an agent, free its ports, remove its worktree, and delete its branch if merged
     Rm {
         name: String,
@@ -78,6 +91,9 @@ pub enum Action {
         /// Also delete an unmerged branch (needs --force)
         #[arg(long)]
         delete_branch: bool,
+        /// Show what would happen, change nothing
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -131,8 +147,15 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
             }
             Ok(())
         }
-        Action::Stop { name } => {
+        Action::Stop { name, dry_run } => {
             let rec = agents::get(&project, &name)?;
+            if dry_run {
+                return emit(
+                    ctx,
+                    &json!({ "dry_run": true, "would_stop": name, "session": rec.session, "pid": rec.pid }),
+                    || format!("would stop {name}\n"),
+                );
+            }
             let was = runtime::stop(rec.session.as_deref(), rec.pid, rec.pid_id.as_deref())?;
             emit(ctx, &json!({ "name": name, "stopped": was }), || {
                 if was {
@@ -143,22 +166,35 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
             })
         }
         Action::Review { name } => review(ctx, &project, &name),
-        Action::Pr { name, draft } => {
+        Action::Pr {
+            name,
+            draft,
+            dry_run,
+        } => {
             let rec = agents::get(&project, &name)?;
+            let base = pr_base(&project, &rec.from)?;
+            if dry_run {
+                return emit(
+                    ctx,
+                    &json!({ "dry_run": true, "would_push": rec.branch, "base": base, "draft": draft }),
+                    || format!("would push {} and open a PR into {base}\n", rec.branch),
+                );
+            }
             git::require_gh()?;
-            let (url, created) = gh::push_and_open(&rec.worktree, &rec.branch, &rec.from, draft)?;
+            let (url, created) = gh::push_and_open(&rec.worktree, &rec.branch, &base, draft)?;
             emit(
                 ctx,
                 &json!({ "name": name, "url": url, "created": created }),
                 || format!("{url}\n"),
             )
         }
-        Action::Merge { name } => merge(ctx, &project, &name),
+        Action::Merge { name, dry_run } => merge(ctx, &project, &name, dry_run),
         Action::Rm {
             name,
             force,
             delete_branch,
-        } => rm(ctx, &project, &name, force, delete_branch),
+            dry_run,
+        } => rm(ctx, &project, &name, force, delete_branch, dry_run),
     }
 }
 
@@ -555,7 +591,26 @@ fn review(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn merge(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
+/// The branch a PR for an agent started from `from` targets: `from` as a local branch name
+/// (`origin/main` → `main`), else the repo's default branch.
+fn pr_base(project: &Project, from: &str) -> Result<String> {
+    let root = worktree::main_root(project);
+    let name = from.strip_prefix("origin/").unwrap_or(from);
+    if git::git_ok(
+        &root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ],
+    )? {
+        return Ok(name.to_string());
+    }
+    git::base_branch(&root)
+}
+
+fn merge(ctx: &Ctx, project: &Project, name: &str, dry_run: bool) -> Result<()> {
     let rec = agents::get(project, name)?;
     git::require_gh()?;
     let cfg = Config::load(project)?;
@@ -580,6 +635,13 @@ fn merge(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
                 .into(),
         );
     };
+    if dry_run {
+        return emit(
+            ctx,
+            &json!({ "dry_run": true, "would_merge": url, "method": method }),
+            || format!("would merge {url} ({method})\n"),
+        );
+    }
     git::gh(
         &root,
         &[
@@ -606,7 +668,14 @@ fn remove_files(project: &Project, name: &str) {
     }
 }
 
-fn rm(ctx: &Ctx, project: &Project, name: &str, force: bool, delete_branch: bool) -> Result<()> {
+fn rm(
+    ctx: &Ctx,
+    project: &Project,
+    name: &str,
+    force: bool,
+    delete_branch: bool,
+    dry_run: bool,
+) -> Result<()> {
     if delete_branch && !force {
         return Err(JigError::new("usage", "--delete-branch needs --force").into());
     }
@@ -616,6 +685,14 @@ fn rm(ctx: &Ctx, project: &Project, name: &str, force: bool, delete_branch: bool
     // Refuse (dirty, or you're inside it) before stopping anything.
     if wt_exists {
         worktree::remove_with(ctx, project, &rec.branch, force, true, true)?;
+    }
+    if dry_run {
+        let wt = wt_exists.then_some(&rec.worktree);
+        return emit(
+            ctx,
+            &json!({ "dry_run": true, "would_remove": name, "worktree": wt, "branch": rec.branch }),
+            || format!("would stop and remove {name}\n"),
+        );
     }
     runtime::stop(rec.session.as_deref(), rec.pid, rec.pid_id.as_deref())?;
     if wt_exists {

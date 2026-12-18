@@ -151,7 +151,10 @@ At most once a day, when stderr is a terminal, jig checks GitHub for a newer rel
 
 - `--json` prints one machine-readable JSON document on stdout, errors included; human text goes to stderr.
 - Exit codes: `0` success, `1` failure (including `doctor` checks that fail), `2` usage error.
-- `-y/--yes` skips prompts; `-v`/`-vv` adds logging on stderr.
+- `-y/--yes` skips prompts; `-v`/`-vv` adds logging on stderr. Without a terminal nothing prompts: a command that needs a yes fails with `confirmation_required` unless you pass `--yes`, and answering no exits 1 with `cancelled`.
+- Usage errors under `--json` are the same error document with code `usage` (exit 2).
+- `init` and `completions` print raw shell code (and `config schema` raw JSON schema), not a JSON document; `--help` prints help text.
+- Commands that delete, deploy or touch a remote take `--dry-run`. Exempt: `clone`, `mkcd` and `start` (they only create a new directory), `pull` (a fast-forward of your own branch), `config set|unset|edit` (your own settings; `config get` shows the value) and `trust` (`trust --show` is its preview).
 
 ## Development
 

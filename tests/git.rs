@@ -327,6 +327,17 @@ fn branch_new_starts_from_base_or_ref() {
 }
 
 #[test]
+fn branch_new_dry_run_creates_nothing() {
+    let fx = fixture();
+    let out = jig(&fx.work)
+        .args(["--json", "branch", "new", "feat/z", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(json(&out)["would_create"], "feat/z");
+    assert!(!branches(&fx.work).contains(&"feat/z".to_string()));
+}
+
+#[test]
 fn branch_new_rejects_bad_names() {
     let fx = fixture();
     let out = jig(&fx.work)

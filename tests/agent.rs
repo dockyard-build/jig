@@ -793,3 +793,68 @@ fn a_task_that_looks_like_a_flag_is_refused_before_anything_is_created() {
     assert!(!fx.tmp.path().join("proj.worktrees").exists());
     assert_eq!(fx.agents_state(), Value::Null);
 }
+
+#[test]
+fn writers_have_a_dry_run_that_changes_nothing() {
+    let fx = Fx::new(None);
+    let log = fx.tmp.path().join("gh.log");
+    script(
+        &fx.bin.join("gh"),
+        &format!(
+            "echo \"$@\" >> \"{}\"\ncase \"$1 $2\" in \"pr list\") echo https://x/pull/7 ;; esac",
+            log.display()
+        ),
+    );
+    let v = fx.ok(&["agent", "new", "feat"]);
+    wait_for(&exit_file(&v));
+    let wt = PathBuf::from(v["worktree"].as_str().unwrap());
+    let d = fx.ok(&["agent", "stop", "feat", "--dry-run"]);
+    assert_eq!(d["would_stop"], "feat");
+    let d = fx.ok(&["agent", "pr", "feat", "--dry-run"]);
+    assert_eq!(
+        (d["would_push"].as_str(), d["base"].as_str()),
+        (Some("agent/feat"), Some("main"))
+    );
+    let d = fx.ok(&["agent", "merge", "feat", "--dry-run"]);
+    assert_eq!(d["would_merge"], "https://x/pull/7");
+    let d = fx.ok(&["agent", "rm", "feat", "--dry-run"]);
+    assert_eq!(d["would_remove"], "feat");
+    assert!(wt.exists() && fx.has_branch("agent/feat"));
+    let state = fx.agents_state();
+    assert!(
+        state
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|r| r["feat"].is_object())
+    );
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        !calls.contains("pr merge") && !calls.contains("pr create"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn pr_base_is_the_local_branch_of_where_the_agent_started() {
+    let fx = Fx::new(None);
+    let sha = git(&fx.repo, &["rev-parse", "HEAD"]);
+    git(&fx.repo, &["branch", "release"]);
+    // origin/release → release; a bare sha → the default branch.
+    git(
+        &fx.repo,
+        &["update-ref", "refs/remotes/origin/release", &sha],
+    );
+    for (from, name, want) in [
+        ("origin/release", "a", "release"),
+        (sha.as_str(), "b", "main"),
+    ] {
+        let v = fx.ok(&["agent", "new", "t", "--name", name, "--from", from]);
+        wait_for(&exit_file(&v));
+        assert_eq!(
+            fx.ok(&["agent", "pr", name, "--dry-run"])["base"],
+            want,
+            "{from}"
+        );
+    }
+}

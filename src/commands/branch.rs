@@ -15,6 +15,9 @@ pub enum Action {
         /// Start from this ref (default: the base branch)
         #[arg(long)]
         from: Option<String>,
+        /// Validate and show the branch, create nothing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Delete local branches that are merged into the base branch or whose PR is merged
     Clean {
@@ -27,7 +30,11 @@ pub enum Action {
 pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
     let root = git::repo_root(&std::env::current_dir()?)?;
     match action {
-        Action::New { name, from } => {
+        Action::New {
+            name,
+            from,
+            dry_run,
+        } => {
             if name.starts_with('-')
                 || name.contains("@{")
                 || !git::git_ok(&root, &["check-ref-format", "--branch", &name])?
@@ -46,6 +53,13 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 Some(f) => f,
                 None => git::base_branch(&root)?,
             };
+            if dry_run {
+                return emit(
+                    ctx,
+                    &json!({"dry_run": true, "would_create": name, "from": from}),
+                    || format!("would create {name} from {from}\n"),
+                );
+            }
             run_git(&["switch", "-c", &name, &from], &root)?;
             emit(ctx, &json!({"branch": name, "from": from}), || {
                 format!("{name}\n")
