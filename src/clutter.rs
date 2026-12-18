@@ -34,7 +34,7 @@ impl Kind {
     /// The file that must sit next to the dir for it to count as that kind's build output.
     fn sibling(self) -> Option<&'static str> {
         match self {
-            Kind::NodeModules => None,
+            Kind::NodeModules => Some("package.json"), // a real project, not a global install
             Kind::Target => Some("Cargo.toml"),
             Kind::Next => Some("package.json"),
         }
@@ -186,6 +186,14 @@ pub fn scan(roots: &[PathBuf], depth: usize, stale_days: u64) -> Scan {
         let Ok(m) = fs::metadata(&root) else {
             continue;
         };
+        if root.parent().is_none()
+            || dirs::home_dir()
+                .and_then(|h| h.parent().map(Path::to_path_buf))
+                .is_some_and(|p| p == root)
+        {
+            eprintln!("warning: not scanning {}: too broad a root", root.display());
+            continue;
+        }
         if m.is_dir() {
             w.dir(&root, dev(&m), 1);
             out.roots.push(root);
@@ -261,57 +269,132 @@ mod tests {
         fs::File::open(p).unwrap().set_modified(t).unwrap();
     }
 
-    #[test]
-    fn scans_only_stale_plausible_real_dirs_and_removes_with_rechecks() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let mk = |rel: &str| {
-            let d = root.join(rel);
-            fs::create_dir_all(d.join("pkg")).unwrap();
-            fs::write(d.join("pkg/f"), "12345").unwrap();
-            d
+    /// A stale `<root>/<rel>` of `kind` with its sibling file, scanned.
+    fn stale(root: &Path, rel: &str) -> (PathBuf, Scan) {
+        let d = root.join(rel);
+        fs::create_dir_all(d.join("pkg")).unwrap();
+        fs::write(d.join("pkg/f"), "12345").unwrap();
+        let sib = if rel.ends_with("target") {
+            "Cargo.toml"
+        } else {
+            "package.json"
         };
-        let stale = mk("a/node_modules");
-        let fresh = mk("b/node_modules");
-        let bare_target = mk("c/target");
-        let rust_target = mk("d/target");
-        fs::write(root.join("d/Cargo.toml"), "").unwrap();
-        for d in [&stale, &rust_target] {
-            old(&d.join("pkg/f"));
-            old(&d.join("pkg"));
-            old(d);
+        fs::write(d.parent().unwrap().join(sib), "").unwrap();
+        for p in [d.join("pkg/f"), d.join("pkg"), d.clone()] {
+            old(&p);
         }
-        old(&bare_target);
+        (d, scan(&[root.to_path_buf()], 6, 30))
+    }
+
+    fn root(tmp: &tempfile::TempDir) -> PathBuf {
+        tmp.path().canonicalize().unwrap()
+    }
+
+    #[test]
+    fn scans_only_stale_plausible_real_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = root(&tmp);
+        let (a, _) = stale(&root, "a/node_modules");
+        let (r, _) = stale(&root, "r/target");
+        let (fresh, _) = stale(&root, "b/node_modules");
+        fs::File::open(&fresh)
+            .unwrap()
+            .set_modified(SystemTime::now())
+            .unwrap();
+        let (_, _) = stale(&root, "c/target");
+        fs::remove_file(root.join("c/Cargo.toml")).unwrap(); // target without Cargo.toml
+        let (_, _) = stale(&root, "g/node_modules");
+        fs::remove_file(root.join("g/package.json")).unwrap(); // global-install style
+        let real = root.join("elsewhere");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(root.join("e.json"), "").unwrap();
+        fs::create_dir_all(root.join("e")).unwrap();
+        fs::write(root.join("e/package.json"), "").unwrap();
         #[cfg(unix)]
-        {
-            let real = root.join("elsewhere");
-            fs::create_dir_all(&real).unwrap();
-            old(&real);
-            fs::create_dir_all(root.join("e")).unwrap();
-            std::os::unix::fs::symlink(&real, root.join("e/node_modules")).unwrap();
-        }
+        std::os::unix::fs::symlink(&real, root.join("e/node_modules")).unwrap();
         let s = scan(std::slice::from_ref(&root), 6, 30);
         let paths: Vec<_> = s.items.iter().map(|i| i.path.clone()).collect();
-        assert_eq!(paths, vec![stale.clone(), rust_target.clone()]);
+        assert_eq!(paths, vec![a, r]);
         assert_eq!(s.items[0].size, 5);
         assert!(s.items[0].age_days >= 89);
-        assert!(!paths.contains(&fresh));
+    }
 
-        // A scanned item that turned into a symlink, or fresh, is refused.
-        assert!(remove(&s.items[0], &s, 30).is_ok() && !stale.exists());
-        fs::remove_dir_all(&rust_target).unwrap();
+    #[test]
+    fn every_guard_refuses_an_existing_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = root(&tmp);
+        let (d, s) = stale(&root, "a/node_modules");
+        let item = s.items[0].clone();
+        assert_eq!(refusal(&item, &s, 30), None);
+        // outside the scan roots
+        let other = tempfile::tempdir().unwrap();
+        let elsewhere = Scan {
+            roots: vec![root_of(&other)],
+            ..s.clone()
+        };
+        assert_eq!(
+            refusal(&item, &elsewhere, 30),
+            Some("outside the scan roots")
+        );
+        // touched since the scan
+        fs::write(d.join("new"), "x").unwrap();
+        assert_eq!(refusal(&item, &s, 30), Some("touched since the scan"));
+        fs::remove_file(d.join("new")).unwrap();
+        old(&d);
+        assert_eq!(refusal(&item, &s, 30), None);
+        // basename mismatch
+        let renamed = Item {
+            kind: Kind::Target,
+            ..item.clone()
+        };
+        assert_eq!(
+            refusal(&renamed, &s, 30),
+            Some("no longer looks like build output")
+        );
+        // sibling gone
+        fs::remove_file(root.join("a/package.json")).unwrap();
+        assert_eq!(
+            refusal(&item, &s, 30),
+            Some("no longer looks like build output")
+        );
+        fs::write(root.join("a/package.json"), "").unwrap();
+        let (t, ts) = stale(&root, "r/target");
+        let titem = ts.items.iter().find(|i| i.path == t).unwrap().clone();
+        assert_eq!(refusal(&titem, &ts, 30), None);
+        fs::remove_file(root.join("r/Cargo.toml")).unwrap();
+        assert_eq!(
+            refusal(&titem, &ts, 30),
+            Some("no longer looks like build output")
+        );
+        // symlink in its place
         #[cfg(unix)]
         {
             let keep = root.join("keep");
             fs::create_dir_all(&keep).unwrap();
-            std::os::unix::fs::symlink(&keep, &rust_target).unwrap();
-            assert!(remove(&s.items[1], &s, 30).is_err() && keep.exists());
+            fs::remove_dir_all(&d).unwrap();
+            std::os::unix::fs::symlink(&keep, &d).unwrap();
+            assert_eq!(refusal(&item, &s, 30), Some("not a real directory"));
+            assert!(keep.exists());
         }
-        // Outside the scanned roots.
-        let other = Scan {
-            roots: vec![root.join("zzz")],
-            ..s.clone()
-        };
-        assert_eq!(refusal(&s.items[0], &other, 30), Some("already gone"));
+    }
+
+    fn root_of(t: &tempfile::TempDir) -> PathBuf {
+        t.path().canonicalize().unwrap()
+    }
+
+    #[test]
+    fn mount_check_compares_devices() {
+        // A dir tree entirely on one device passes; a different expected device fails.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = root(&tmp);
+        let (d, _) = stale(&root, "a/node_modules");
+        let on = dev(&fs::metadata(&d).unwrap());
+        assert!(one_filesystem(&d, on));
+        assert!(!one_filesystem(&d, on.wrapping_add(1)) || !cfg!(unix));
+    }
+
+    #[test]
+    fn broad_roots_are_skipped() {
+        assert!(scan(&[PathBuf::from("/")], 1, 30).roots.is_empty());
     }
 }

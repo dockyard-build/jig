@@ -74,9 +74,12 @@ impl Fx {
     /// Stale clutter the scan should find, plus things it must ignore.
     fn clutter(&self) -> (PathBuf, PathBuf) {
         let stale = self.dir("a/node_modules", true);
+        fs::write(self.scan.join("a/package.json"), "").unwrap();
         let rust = self.dir("r/target", true);
         fs::write(self.scan.join("r/Cargo.toml"), "").unwrap();
         self.dir("b/node_modules", false); // fresh
+        fs::write(self.scan.join("b/package.json"), "").unwrap();
+        self.dir("g/node_modules", true); // no package.json: a global install
         self.dir("c/target", true); // no Cargo.toml
         let real = self.dir("elsewhere", true);
         fs::create_dir_all(self.scan.join("d")).unwrap();
@@ -136,7 +139,13 @@ fn clean_removes_only_scanned_stale_dirs() {
     let v = fx.json(&["sys", "clean", "--yes"]);
     assert_eq!(v["freed_bytes"], 5);
     assert!(!rust.exists());
-    for keep in ["b/node_modules", "c/target", "elsewhere", "d/node_modules"] {
+    for keep in [
+        "b/node_modules",
+        "g/node_modules",
+        "c/target",
+        "elsewhere",
+        "d/node_modules",
+    ] {
         assert!(fx.scan.join(keep).exists(), "{keep}");
     }
     assert!(fx.scan.join("elsewhere/pkg/f").exists());
@@ -208,4 +217,35 @@ fn watch_needs_a_tty() {
     assert!(!out.status.success());
     let e: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(e["error"]["code"], "not_a_tty");
+}
+
+#[test]
+fn clean_never_touches_symlink_targets() {
+    let fx = Fx::new();
+    let outside = fx.tmp.path().join("outside");
+    fs::create_dir_all(outside.join("deep")).unwrap();
+    fs::write(outside.join("precious"), "keep").unwrap();
+    fs::write(outside.join("deep/precious"), "keep").unwrap();
+    let nm = fx.dir("a/node_modules", true);
+    fs::write(fx.scan.join("a/package.json"), "").unwrap();
+    let tg = fx.dir("r/target", true);
+    fs::write(fx.scan.join("r/Cargo.toml"), "").unwrap();
+    std::os::unix::fs::symlink(&outside, nm.join("pkg/link")).unwrap();
+    std::os::unix::fs::symlink(outside.join("deep"), tg.join("pkg/sub")).unwrap();
+    // A symlink child would itself be fresh, so they sit one level down; re-age what they touched.
+    for d in [&nm, &tg] {
+        old(&d.join("pkg"));
+        old(d);
+    }
+    let v = fx.json(&["sys", "clean", "--yes"]);
+    assert_eq!(v["removed"].as_array().unwrap().len(), 2, "{v}");
+    assert!(!nm.exists() && !tg.exists());
+    assert_eq!(
+        fs::read_to_string(outside.join("precious")).unwrap(),
+        "keep"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("deep/precious")).unwrap(),
+        "keep"
+    );
 }

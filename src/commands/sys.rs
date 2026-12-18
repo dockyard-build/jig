@@ -112,6 +112,9 @@ fn settings(cfg: &Config) -> Result<Settings> {
         .iter()
         .filter_map(|r| match r.strip_prefix('~') {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+                if home.is_none() {
+                    eprintln!("warning: can't find your home directory, skipping scan root `{r}`");
+                }
                 home.as_ref().map(|h| h.join(rest.trim_start_matches('/')))
             }
             _ => Some(PathBuf::from(r)),
@@ -298,6 +301,8 @@ fn orphan_worktrees() -> Result<Vec<Orphan>> {
 struct DeadAgent {
     #[serde(skip)]
     trust_key: String,
+    #[serde(skip_serializing)]
+    record: agents::Record,
     project: String,
     name: String,
     pid: Option<u32>,
@@ -323,7 +328,8 @@ fn dead_agents() -> Result<Vec<DeadAgent>> {
             trust_key: k,
             name,
             pid: r.pid,
-            session: r.session,
+            session: r.session.clone(),
+            record: r,
         })
         .collect())
 }
@@ -641,13 +647,10 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
         vec![]
     };
     let agent_bytes = |a: &DeadAgent| {
-        agents::all_entries()
-            .unwrap_or_default()
+        agent_files(&a.record)
             .iter()
-            .find(|(k, n, _)| *k == a.trust_key && *n == a.name)
-            .map_or(0, |(_, _, r)| {
-                agent_files(r).iter().map(|p| file_bytes(p)).sum::<u64>()
-            })
+            .map(|p| file_bytes(p))
+            .sum::<u64>()
     };
     let total: u64 =
         scan.items.iter().map(|i| i.size).sum::<u64>() + dead.iter().map(agent_bytes).sum::<u64>();
@@ -728,7 +731,8 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
         );
     }
     for key in prune {
-        // The trust key is the repo's shared .git directory.
+        // The trust key is the repo's shared .git directory. Prune is repo-wide: it also forgets
+        // any other worktree git sees as gone, not only the entries dropped above.
         if Path::new(&key).is_dir() {
             let ok = Command::new("git")
                 .arg("--git-dir")
@@ -741,19 +745,20 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
             }
         }
     }
+    // Re-read once: an agent may have been restarted under the same name since the scan.
+    let current = agents::all_entries()?;
     for a in &dead {
-        // Re-read: the agent may have been restarted under the same name since the scan.
-        let Some((_, _, rec)) = agents::all_entries()?
-            .into_iter()
+        let Some((_, _, rec)) = current
+            .iter()
             .find(|(k, n, _)| *k == a.trust_key && *n == a.name)
         else {
             continue;
         };
-        if !is_dead(&rec) {
+        if !is_dead(rec) {
             skipped.push(json!({"name": a.name, "reason": "agent is running again"}));
             continue;
         }
-        let files = agent_files(&rec);
+        let files = agent_files(rec);
         let bytes: u64 = files.iter().map(|p| file_bytes(p)).sum();
         agents::forget(&a.trust_key, &a.name)?;
         for f in files {
