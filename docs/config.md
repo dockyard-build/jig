@@ -8,7 +8,7 @@ Layers, highest first: environment, project `jig.toml`, global config.
 
 `jig config list` shows which layer each value comes from, `jig config schema` prints the JSON schema ([schema/config.schema.json](../schema/config.schema.json)). `jig config set` writes the global file; add `--project` for `jig.toml`.
 
-*Global only* keys name a program to run, or choose where things go on this machine, so a cloned repo must not be able to set them. In a project `jig.toml` they are ignored with a warning. Environment variables still apply.
+*Global only* keys name a program to run, or choose where things go on this machine, so a cloned repo must not be able to set them. In a project `jig.toml` they are ignored with a warning. Environment variables still apply, except for `mcp.allow_writes`: `jig mcp` reads it from the global file only, so neither a project nor the environment can switch on write tools.
 
 | Key | Type | Default | Scope | What it does |
 |-----|------|---------|-------|--------------|

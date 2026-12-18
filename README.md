@@ -41,7 +41,7 @@ jig run                                      # the dev command, on this worktree
 jig check                                    # typecheck, lint and tests; keeps going past failures
 jig wt new feature-x                         # a second worktree on branch feature-x, with its own ports
 jig agent new "fix the login redirect"       # a coding agent in its own worktree (see docs/agents.md)
-jig status && jig save "fix redirect"  # what changed, then commit
+jig status && jig save "fix redirect"        # what changed, then commit
 jig pr                                       # push and open a pull request (needs gh)
 jig deploy --prod                            # vercel, netlify, fly or your own provider
 jig sys                                      # disk, memory, CPU and stale node_modules/target/.next
@@ -64,6 +64,7 @@ Run `jig` with no arguments for a home screen: the project, branch, agents, port
 | `perf load <url> [-d 10s] [-c 50] [--timeout 10s] [--live] [--json] [-o file]` | Load test: RPS, latency p50/p90/p99/max, status codes, errors, throughput |
 | `perf page <url> [--chrome path] [--json] [--save file]` | TTFB, DOMContentLoaded, load, LCP, CLS, page weight by resource type |
 | `doctor` | Check git, gh, tmux, the project's stack tools (and versions) and deploy CLI; exits 1 on a failure |
+| `deploy status\|wait\|logs\|rollback` | `wait [--timeout 10m] [--interval 5s]` polls until the deployment is ready (exit 0), failed or timed out (exit 1) |
 | `run`, `check [--only a,b]`, `build`, `test` | The project's own commands (a trusted `jig.toml`) or the detected ones, each with `--dry-run` |
 | `env diff\|check\|pull` | Compare `.env` with `.env.example`; pull values from a secrets provider. Prints key names, never values |
 | `status`, `save`, `sync`, `pull`, `branch`, `pr`, `prs`, `ci` | Everyday git and GitHub (`pr`, `prs` and `ci` need `gh`) |

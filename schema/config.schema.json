@@ -99,7 +99,7 @@
       "properties": {
         "allow_writes": {
           "type": "boolean",
-          "description": "Let `jig mcp` offer the write tools save, wt_new and agent_new (default false). Global file only."
+          "description": "Let `jig mcp` offer the write tools save, wt_new and agent_new (default false). Global file only: not even a JIG_MCP_ALLOW_WRITES environment variable can set it."
         }
       }
     },

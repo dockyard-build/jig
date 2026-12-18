@@ -39,6 +39,6 @@ Logs: `jig agent logs <name> [-f] [-n 200]`. They live under `~/.local/state/jig
 
 `jig agent stop <name>` kills the tmux session, or signals the process group (SIGTERM, then SIGKILL after about three seconds). The worktree and branch stay, so you can still review or continue.
 
-jig only signals a process it can prove is still the one it started: it records the process's start time and command at launch and re-checks before each signal, so a pid the system has reused is never touched. If that identity could not be recorded, a detached agent has to be stopped by hand (a tmux agent is still stopped through its session). `agent rm` refuses while the worktree has uncommitted changes (or you are inside it) unless `--force`, and stops the agent before removing anything.
+jig only signals a process it can prove is still the one it started: it records the process's start time and command at launch and re-checks before each signal, so a pid the system has reused is never touched. If that identity could not be recorded, a detached agent has to be stopped by hand (a tmux agent is still stopped through its session). `agent rm --delete-branch` also deletes an unmerged branch (it needs `--force`). `agent rm` refuses while the worktree has uncommitted changes (or you are inside it) unless `--force`, and stops the agent before removing anything.
 
 `jig sys clean --kind agents` drops the state entries of agents that are no longer running, see [safety rules there](../README.md#cleaning-up-safely).

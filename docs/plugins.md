@@ -28,6 +28,7 @@ about = "Say hello"       # optional, shown by `jig plugin ls`
 protocol = 1              # optional, default 1
 build = ["cargo", "build", "--release"]   # optional argv, no shell, run in the source dir
 bin = ["target/release/jig-hello"]        # executables to link into the plugin bin dir
+provides = []             # optional list of what the plugin provides; informational, jig does not act on it
 ```
 
 `bin` paths are checked to resolve inside the plugin directory before they are linked (copied on Windows).

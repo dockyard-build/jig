@@ -10,6 +10,8 @@ These top-level tables of `jig.toml` can make jig run code, and are covered by t
 
 Everything else in `jig.toml` (for example `deploy.provider`) is plain settings and needs no approval. Keys that name a program (`editor`, `*.cmd`) are read from your global config only, whatever a project says.
 
+Commands jig detects itself (for example `cargo test`, or `npm run lint` from `package.json`) are not project-defined and run without trust; jig prints each command before running it.
+
 ## Commands
 
 ```bash

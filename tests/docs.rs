@@ -9,11 +9,7 @@ fn keys(prefix: &str, node: &Value, out: &mut Vec<String>) {
         }
     }
     // `agent.<name>.…`: named entries share one schema
-    if let Some(extra) = node["additionalProperties"]
-        .as_object()
-        .filter(|_| node["additionalProperties"]["properties"].is_object())
-    {
-        let _ = extra;
+    if node["additionalProperties"]["properties"].is_object() {
         keys(
             &format!("{prefix}<name>."),
             &node["additionalProperties"],

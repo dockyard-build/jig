@@ -85,6 +85,7 @@ fn is_local_only(key: &str) -> bool {
             | "mcp.allow_writes"
     ) || key.starts_with("templates.sources.")
         || key.rsplit('.').next() == Some("cmd")
+        || (key.starts_with("agent.") && key.rsplit('.').next() == Some("auto"))
 }
 
 /// Every leaf key in `t`, dotted.
@@ -466,6 +467,7 @@ mod tests {
         assert!(is_local_only("templates.sources") && is_local_only("templates.sources.web"));
         assert!(is_local_only("ports.base") && is_local_only("ports.block_size"));
         assert!(is_local_only("mcp.allow_writes"));
+        assert!(is_local_only("agent.claude.auto") && !is_local_only("agent.default"));
         assert_eq!(env_name("deploy.provider"), "JIG_DEPLOY_PROVIDER");
     }
 }

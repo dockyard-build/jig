@@ -31,3 +31,22 @@ fn project_editor_is_ignored() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `agent.<name>.auto` is global only: a project value warns and is not used.
+#[test]
+fn project_agent_auto_is_ignored() {
+    let dir = std::env::temp_dir().join(format!("jig-auto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("jig.toml"), "[agent.claude]\nauto = true\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_jig"))
+        .current_dir(&dir)
+        .env("JIG_CONFIG", dir.join("global.toml"))
+        .args(["config", "get", "agent.claude.auto"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("ignoring agent.claude.auto"), "{err}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("true"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
