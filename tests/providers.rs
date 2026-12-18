@@ -1,3 +1,6 @@
+// The plugins and providers these tests run are shell scripts.
+#![cfg(unix)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command as Std;
 
@@ -313,8 +316,6 @@ fn provider_ls_shows_origins() {
     assert_eq!(find("echo")["ops"], serde_json::json!(["deploy", "status"]));
 }
 
-// The skeleton is a shell script.
-#[cfg(unix)]
 #[test]
 fn provider_new_sh_skeleton_works() {
     let d = tempfile::tempdir().unwrap();
