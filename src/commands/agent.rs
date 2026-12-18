@@ -242,6 +242,12 @@ fn new(
     if task.trim().is_empty() {
         return Err(JigError::new("usage", "the task is empty").into());
     }
+    // The task is passed to the agent CLI as an argument: one starting with `-` would be a flag.
+    if task.trim_start().starts_with('-') {
+        return Err(JigError::new("usage", "the task can't start with `-`")
+            .with_hint("reword it, e.g. start with a verb")
+            .into());
+    }
     // Before anything is created: a non-TTY on an untrusted repo fails here.
     if !dry_run && defines_commands(project)? {
         trust::require(ctx, project)?;

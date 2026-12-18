@@ -61,7 +61,7 @@ const WRITE: &[(&str, &str)] = &[
     ),
     (
         "wt_new",
-        "Create a worktree on a branch (from: start ref) and run its setup; needs a trusted repo",
+        "Create a worktree on a branch (from: start ref) and run its setup; jig.toml setup needs a trusted repo, detected installs (package lifecycle scripts) run without trust",
     ),
     (
         "agent_new",

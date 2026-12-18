@@ -290,3 +290,19 @@ fn child_output_and_stdin_stay_off_the_protocol() {
     assert_eq!(r["isError"], false, "{r}");
     assert_eq!(doc(&r)["committed"], false);
 }
+
+#[test]
+fn agent_new_refuses_a_task_that_looks_like_a_flag() {
+    let fx = Fx::new(
+        None,
+        "[mcp]\nallow_writes = true\n[agent]\ndefault = \"claude\"\n",
+    );
+    let mut s = fx.server();
+    let r = s.call(
+        "agent_new",
+        json!({"cwd": fx.repo, "task": "--dangerously-skip-permissions"}),
+    );
+    assert_eq!(r["isError"], true, "{r}");
+    assert_eq!(doc(&r)["error"]["code"], "usage");
+    assert!(!fx.tmp.path().join("proj.worktrees").exists());
+}

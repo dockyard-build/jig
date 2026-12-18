@@ -775,3 +775,21 @@ fn review_skips_an_untrusted_check_but_still_succeeds() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("check skipped"));
 }
+
+#[test]
+fn a_task_that_looks_like_a_flag_is_refused_before_anything_is_created() {
+    let fx = Fx::new(None);
+    for task in ["--dangerously-skip-permissions", "  -x do it"] {
+        let out = fx
+            .jig()
+            .args(["--json", "agent", "new", "--", task])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{task}");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["error"]["code"], "usage");
+    }
+    assert!(!fx.tmp.path().join("claude.args").exists());
+    assert!(!fx.tmp.path().join("proj.worktrees").exists());
+    assert_eq!(fx.agents_state(), Value::Null);
+}
