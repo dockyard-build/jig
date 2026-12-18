@@ -12,6 +12,7 @@
 //! Render paths are relative to the template root; only the last segment may hold one `*`
 //! (e.g. `*.md`, `README*`). No other variables, no code execution. The file is not copied.
 
+use std::io::IsTerminal;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -199,6 +200,9 @@ impl Provider for Git {
                 let repo = tmp.0.join("repo");
                 let mut cmd = Command::new("git");
                 cmd.args(["clone", "--depth", "1"]);
+                if req.context.json || !std::io::stdin().is_terminal() {
+                    cmd.env("GIT_TERMINAL_PROMPT", "0"); // no credential prompt without a terminal
+                }
                 if let Some(r) = &git_ref {
                     cmd.args(["--branch", r]);
                 }
@@ -286,7 +290,7 @@ fn manifest(root: &Path) -> Result<Manifest> {
                     .trim_end_matches('/')
                     .rsplit_once('/')
                     .is_some_and(|(d, _)| d.contains('*')));
-        if !normal || !last_only {
+        if !normal || !last_only || p.ends_with('/') {
             return Err(bad_template(format!(
                 "{MANIFEST}: render path `{p}` must be relative, without `..`, with at most one `*` in the last segment"
             )));
@@ -367,7 +371,7 @@ fn matches(pattern: &str, rel: &str) -> bool {
 fn render(dest: &Path, files: &[String], patterns: &[String], name: &str) -> Result<()> {
     for f in files
         .iter()
-        .filter(|f| patterns.iter().any(|p| matches(p.trim_end_matches('/'), f)))
+        .filter(|f| patterns.iter().any(|p| matches(p, f)))
     {
         let path = dest.join(f);
         match std::fs::read_to_string(&path) {
@@ -402,16 +406,16 @@ impl Provider for Builtin {
         let source = param(req, "source")?;
         let dest = param(req, "dest")?;
         let stack = source.strip_prefix("builtin:").unwrap_or(source);
+        if !STACKS.contains(&stack) {
+            return Err(usage(format!(
+                "unknown builtin stack `{stack}` ({})",
+                STACKS.join(", ")
+            )));
+        }
         let argv: &[&str] = match stack {
             "nextjs" => &["pnpm", "create", "next-app@latest", "."],
             "rust" => &["cargo", "init", "--bin"],
-            "rust-lib" => &["cargo", "init", "--lib"],
-            _ => {
-                return Err(usage(format!(
-                    "unknown builtin stack `{stack}` ({})",
-                    STACKS.join(", ")
-                )));
-            }
+            _ => &["cargo", "init", "--lib"], // rust-lib
         };
         run_cmd_err(Command::new(argv[0]).args(&argv[1..]).current_dir(dest))?;
         // The scaffolders install (or need nothing) themselves.

@@ -234,14 +234,17 @@ fn post_create(dest: &Path, install: bool, had_git: bool, label: &str) {
             eprintln!("warning: dependency install failed: {e:#}");
         }
     }
-    if had_git {
+    // A template (or scaffolder) that already committed owns the history.
+    let committed =
+        dest.join(".git").exists() && git(&["rev-parse", "--verify", "-q", "HEAD"], dest).is_ok();
+    if had_git || committed {
         return;
     }
     let msg = format!("chore: initial commit from {label}");
-    let committed = git(&["init", "-q"], dest)
+    let made = git(&["init", "-q"], dest)
         .and_then(|_| git(&["add", "-A"], dest))
         .and_then(|_| git(&["commit", "-q", "-m", &msg], dest));
-    if let Err(e) = committed {
+    if let Err(e) = made {
         eprintln!("warning: skipping initial commit: {e:#}");
     }
 }

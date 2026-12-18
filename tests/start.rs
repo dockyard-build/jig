@@ -355,3 +355,99 @@ fn builtin_rust_runs_cargo_init() {
         );
     }
 }
+
+#[test]
+fn relative_symlinks_out_of_the_template_are_skipped() {
+    let e = env();
+    let t = template(e.d.path());
+    write(&e.d.path().join("secret"), "s3cret");
+    symlink("../secret", t.join("direct")).unwrap();
+    symlink("b", t.join("a")).unwrap();
+    symlink("../secret", t.join("b")).unwrap();
+    e.jig()
+        .args(["start", "./tpl", "out", "--no-post"])
+        .assert()
+        .success();
+    let out = e.d.path().join("out");
+    for f in ["direct", "a", "b"] {
+        assert!(out.join(f).symlink_metadata().is_err(), "{f}");
+    }
+    assert!(out.join("readme-link").symlink_metadata().is_ok());
+}
+
+#[test]
+fn force_never_writes_through_destination_symlinks() {
+    let e = env();
+    template(e.d.path());
+    let victim = e.d.path().join("victim");
+    write(&victim.join("f"), "orig");
+    let app = e.d.path().join("app");
+    fs::create_dir(&app).unwrap();
+    symlink("../victim", app.join("docs")).unwrap();
+    symlink("../victim/f", app.join("README.md")).unwrap();
+    e.jig()
+        .args(["start", "./tpl", "app", "--no-post", "--force"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(victim.join("f")).unwrap(), "orig");
+    assert_eq!(fs::read_dir(&victim).unwrap().count(), 1);
+}
+
+#[test]
+fn destination_inside_the_template_is_refused() {
+    let e = env();
+    template(e.d.path());
+    e.jig()
+        .args(["start", "./tpl", "tpl/out", "--no-post"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("inside the template"));
+}
+
+#[test]
+fn install_runs_unless_the_template_opts_out() {
+    let e = env();
+    let bin = e.d.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fake(&bin, "pnpm", "echo \"$@\" >> \"$PWD/pnpm.args\"");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    for (name, manifest) in [("yes", ""), ("no", "[post]\ninstall = false\n")] {
+        let t = e.d.path().join(format!("t-{name}"));
+        write(&t.join("package.json"), "{}");
+        write(&t.join("pnpm-lock.yaml"), "");
+        write(&t.join("jig-template.toml"), manifest);
+        e.jig()
+            .env("PATH", &path)
+            .args(["start", &format!("./t-{name}"), &format!("o-{name}")])
+            .assert()
+            .success();
+    }
+    assert_eq!(
+        fs::read_to_string(e.d.path().join("o-yes/pnpm.args"))
+            .unwrap()
+            .trim(),
+        "install"
+    );
+    assert!(!e.d.path().join("o-no/pnpm.args").exists());
+}
+
+#[test]
+fn a_template_that_committed_keeps_its_history() {
+    let e = env();
+    let bin = e.d.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fake(
+        &bin,
+        "cargo",
+        "git init -q . && touch f && git add f && git commit -q -m scaffolded",
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    e.jig()
+        .env("PATH", &path)
+        .args(["start", "rust", "p"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("warning").not());
+    let p = e.d.path().join("p");
+    assert_eq!(git(&p, &["log", "--format=%s"]), "scaffolded");
+}
