@@ -120,16 +120,19 @@ pub fn editor_or_agent(procs: &[Proc], p: &Proc) -> bool {
         .iter()
         .any(|a| SERVER_ARGS.iter().any(|s| a == s || a.contains(s)))
         || agent_cli(p)
+        || app_or_editor(p)
         || ancestors(procs, p.pid)
             .iter()
             .any(|a| by.get(a).is_some_and(|a| app_or_editor(a)))
 }
 
-/// Never stopped automatically: [`editor_or_agent`], or (unless orphaned) started from a live
-/// interactive shell or an agent CLI jig didn't launch.
+/// Never stopped automatically: [`editor_or_agent`], a parent the snapshot doesn't show
+/// (unknown ancestry fails closed), or (unless orphaned) started from a live interactive shell
+/// or an agent CLI jig didn't launch.
 pub fn protected(procs: &[Proc], p: &Proc) -> bool {
     let by: HashMap<u32, &Proc> = procs.iter().map(|q| (q.pid, q)).collect();
-    editor_or_agent(procs, p)
+    (p.ppid > 1 && !by.contains_key(&p.ppid))
+        || editor_or_agent(procs, p)
         || (p.ppid != 1
             && ancestors(procs, p.pid).iter().any(|a| {
                 by.get(a)
@@ -817,6 +820,30 @@ mod tests {
         let procs = [agent, p(10, 9, "node", WT)];
         assert!(protected(&procs, &procs[0]) && protected(&procs, &procs[1]));
         assert!(run(&procs, &seen(&procs, 48 * H), &b, &state(true)).is_empty());
+    }
+
+    #[test]
+    fn unknown_parent_is_protected() {
+        let procs = [p(10, 4242, "node", "/w/r")];
+        assert!(protected(&procs, &procs[0]));
+        let mut b = budgets();
+        b.memory_critical = true;
+        assert!(run(&procs, &seen(&procs, 48 * H), &b, &state(true)).is_empty());
+        // An orphan's parent is init: known.
+        let procs = [p(10, 1, "node", "/w/r")];
+        assert!(!protected(&procs, &procs[0]));
+    }
+
+    #[test]
+    fn editor_itself_is_protected() {
+        let mut bundled = p(10, 1, "node", "/w/r");
+        bundled.exe = Some("/Applications/Cursor.app/Contents/Resources/node".into());
+        let named = p(11, 1, "Code", "/w/r");
+        for q in [&bundled, &named] {
+            assert!(editor_or_agent(std::slice::from_ref(q), q), "{q:?}");
+        }
+        let procs = [bundled];
+        assert!(run(&procs, &seen(&procs, 48 * H), &budgets(), &state(true)).is_empty());
     }
 
     #[test]
