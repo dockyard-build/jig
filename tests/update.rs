@@ -33,6 +33,8 @@ fn server(body: impl Into<String>) -> (String, Arc<Mutex<Vec<String>>>) {
     (url, seen)
 }
 
+const NOTICE: &str = "jig 99.0.0 is available";
+
 /// `jig config path` with the update check forced on (test-only JIG_FORCE_UPDATE_CHECK).
 fn jig(dir: &Path, url: &str) -> Command {
     let mut c = Command::cargo_bin("jig").unwrap();
@@ -47,72 +49,98 @@ fn jig(dir: &Path, url: &str) -> Command {
     c
 }
 
-const NOTICE: &str = "jig 99.0.0 is available";
-
-/// Run until the notice shows up (the background refresh can lose the 100 ms race on a cold
-/// start; the next run retries), returning every run's stderr.
-fn until_notice(dir: &Path, url: &str) -> String {
-    let mut all = String::new();
-    for _ in 0..40 {
-        let out = jig(dir, url).output().unwrap();
-        assert!(out.status.success());
-        all += &String::from_utf8_lossy(&out.stderr);
-        if all.contains(NOTICE) {
-            return all;
+fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+    for _ in 0..100 {
+        if ok() {
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    panic!("no notice; stderr so far: {all:?}");
+    panic!("timed out waiting for {what}");
 }
 
-/// A few runs of a server that never yields a valid newer tag: returns all stderr.
-fn few_runs(dir: &Path, url: &str, seen: &Mutex<Vec<String>>) -> String {
-    let mut all = String::new();
-    for _ in 0..40 {
-        let out = jig(dir, url).output().unwrap();
-        all += &String::from_utf8_lossy(&out.stderr);
-        if !seen.lock().unwrap().is_empty() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    // One more run so a stored (bad) answer would show.
+fn stamp(dir: &Path) -> String {
+    fs::read_to_string(dir.join("state/update-check.json")).unwrap_or_default()
+}
+
+/// Run once (which starts the detached refresh), then wait for the child to store `latest`.
+fn refreshed(dir: &Path, url: &str) {
+    jig(dir, url).assert().success();
+    wait_for("the refresh to store a tag", || {
+        stamp(dir).contains("\"latest\"") && !stamp(dir).contains("\"latest\": null")
+    });
+}
+
+/// One run that starts a refresh against a server that never yields a usable tag, then one more
+/// after the child has made its request; returns both runs' stderr.
+fn bad_server_runs(dir: &Path, url: &str, seen: &Mutex<Vec<String>>) -> String {
+    let mut all = String::from_utf8_lossy(&jig(dir, url).output().unwrap().stderr).into_owned();
+    wait_for("the request", || !seen.lock().unwrap().is_empty());
+    std::thread::sleep(std::time::Duration::from_millis(300));
     all += &String::from_utf8_lossy(&jig(dir, url).output().unwrap().stderr);
-    assert!(!seen.lock().unwrap().is_empty(), "no request made");
+    assert_eq!(seen.lock().unwrap().len(), 1, "retried within the hour");
     all
 }
 
 #[test]
-fn notice_when_newer_then_throttled_for_a_day() {
+fn refresh_then_notice_then_no_more_requests() {
     let dir = tempfile::tempdir().unwrap();
     let (url, seen) = server(r#"{"tag_name":"v99.0.0"}"#);
-    until_notice(dir.path(), &url);
+    // The run that starts the refresh can't know the answer yet.
+    refreshed(dir.path(), &url);
     assert_eq!(seen.lock().unwrap().len(), 1);
     {
         let lower = seen.lock().unwrap()[0].to_lowercase();
         assert!(lower.contains(&format!("user-agent: jig/{}", env!("CARGO_PKG_VERSION"))));
         assert!(!lower.contains("authorization"));
     }
-    // Later runs print the stored notice without another request.
     jig(dir.path(), &url)
         .assert()
         .success()
         .stderr(predicates::str::contains(NOTICE));
+    std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(seen.lock().unwrap().len(), 1, "second run made a request");
+}
+
+#[test]
+fn the_refresh_child_does_not_hold_the_parent_up() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/latest", l.local_addr().unwrap());
+    // Accepts and never answers: the child waits out its 2 s timeout.
+    std::thread::spawn(move || {
+        let _held: Vec<_> = l.incoming().collect();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let t = std::time::Instant::now();
+    jig(dir.path(), &url).assert().success();
+    assert!(
+        t.elapsed() < std::time::Duration::from_millis(1500),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn an_unreadable_stamp_heals() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("state")).unwrap();
+    fs::write(dir.path().join("state/update-check.json"), "{garbage").unwrap();
+    let (url, _seen) = server(r#"{"tag_name":"v99.0.0"}"#);
+    refreshed(dir.path(), &url);
 }
 
 #[test]
 fn no_notice_when_not_newer() {
     let dir = tempfile::tempdir().unwrap();
     let (url, seen) = server(r#"{"tag_name":"v0.0.1"}"#);
-    assert!(!few_runs(dir.path(), &url, &seen).contains("available"));
+    assert!(!bad_server_runs(dir.path(), &url, &seen).contains("available"));
 }
 
 #[test]
 fn hostile_tag_is_never_printed() {
     let dir = tempfile::tempdir().unwrap();
     let (url, seen) = server(r#"{"tag_name":"v99.0.0\u001b]0;pwned\u0007"}"#);
-    let err = few_runs(dir.path(), &url, &seen);
+    let err = bad_server_runs(dir.path(), &url, &seen);
     assert!(
         !err.contains('\x1b') && !err.contains("available"),
         "{err:?}"
@@ -130,7 +158,7 @@ fn oversized_and_non_json_bodies_are_ignored() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (url, seen) = server(body);
-        assert!(!few_runs(dir.path(), &url, &seen).contains("available"));
+        assert!(!bad_server_runs(dir.path(), &url, &seen).contains("available"));
     }
 }
 

@@ -197,6 +197,10 @@ pub enum Commands {
     /// Upgrade jig with whatever installed it (brew or cargo)
     Upgrade(upgrade::Opts),
 
+    /// Internal: refresh the cached latest release tag
+    #[command(name = crate::update::REFRESH_CMD, hide = true)]
+    UpdateRefresh,
+
     /// Serve jig's commands to MCP clients over stdio
     ///
     /// Tools: status, wt_ls, agent_ls, ports, doctor, sys (read-only). With
@@ -283,6 +287,10 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::Prs => gh::prs(ctx),
         Commands::Mcp => mcp::run(ctx),
         Commands::Upgrade(o) => upgrade::run(ctx, o),
+        Commands::UpdateRefresh => {
+            crate::update::refresh();
+            Ok(())
+        }
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, crate::brand::BIN, &mut std::io::stdout());

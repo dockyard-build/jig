@@ -26,16 +26,17 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(ctx.color)
         .init();
-    // No notice from the stdio server, or from `upgrade` itself.
-    let pending = if matches!(cli.command, Some(Commands::Mcp | Commands::Upgrade(_))) {
-        None
-    } else {
-        jig::update::start(&ctx)
-    };
+    // No notice from the stdio server, `upgrade` itself, or the refresh child.
+    let notify = !matches!(
+        cli.command,
+        Some(Commands::Mcp | Commands::Upgrade(_) | Commands::UpdateRefresh)
+    ) && jig::update::applies(&ctx);
     let code = match cli::run(cli) {
         Ok(code) => code,
         Err(e) => report_error(&ctx, &e),
     };
-    jig::update::finish(pending);
+    if notify {
+        jig::update::finish();
+    }
     code
 }

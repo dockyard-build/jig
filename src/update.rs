@@ -1,14 +1,13 @@
 //! The daily "a newer version exists" hint.
 //!
-//! A background thread refreshes the latest release tag in state at most once a day; at exit the
-//! notice is printed from state, so it never depends on the network being fast. Silent under
+//! A detached child process refreshes the latest release tag in state (daily, retried hourly
+//! after failures); at exit the notice is printed from state and nothing waits on the network. Silent under
 //! `--json`, `CI=true`, `JIG_NO_UPDATE_CHECK`, or when stderr isn't a terminal.
 //!
 //! Debug builds only (integration tests use them): `JIG_UPDATE_URL` replaces the API URL and
 //! `JIG_FORCE_UPDATE_CHECK` skips the terminal test. Release builds ignore both.
 
 use std::io::{IsTerminal, Read};
-use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -18,13 +17,18 @@ use crate::output::Ctx;
 use crate::state;
 
 const DAY: u64 = 24 * 60 * 60;
+const HOUR: u64 = 60 * 60;
+/// Hidden subcommand the detached refresh runs as.
+pub const REFRESH_CMD: &str = "__update-refresh";
 const STATE: &str = "update-check";
 const MAX_BODY: u64 = 256 * 1024;
-const EXIT_WAIT: Duration = Duration::from_millis(100);
 
 #[derive(Default, Serialize, Deserialize)]
 struct Stamp {
+    /// Last successful refresh.
     checked_unix: u64,
+    /// Last attempt (successful or not); refreshes retry at most hourly.
+    attempted_unix: u64,
     /// Latest release tag seen, validated and normalised (no `v`).
     latest: Option<String>,
 }
@@ -101,56 +105,45 @@ fn fetch() -> Option<String> {
     normalise(v["tag_name"].as_str()?)
 }
 
-/// Refresh the stored latest tag if the last completed check is over a day old (or dated in the
-/// future). The stamp is written after the request, success or not, so a run cut off at exit
-/// simply retries next time.
-// ponytail: on a blackholed network every run retries and exit waits 100 ms; add a backoff stamp if it matters.
-fn refresh() {
-    let due = state::read::<Stamp>(STATE)
-        .map(|s| s.checked_unix > now() || now() - s.checked_unix >= DAY)
-        .unwrap_or(false);
-    if !due {
-        return;
+/// What the hidden `__update-refresh` child runs: fetch, and on success record the check.
+pub fn refresh() {
+    if let Some(latest) = fetch() {
+        let _ = update_stamp(|s| {
+            s.checked_unix = now();
+            s.latest = Some(latest.clone());
+        });
     }
-    let latest = fetch();
-    let _ = state::update(STATE, |s: &mut Stamp| {
-        s.checked_unix = now();
-        if latest.is_some() {
-            s.latest = latest;
-        }
-        Ok(())
-    });
 }
 
-pub struct Pending(Receiver<()>);
+/// Read-modify-write the stamp; an unreadable state file is replaced rather than wedging the
+/// check forever.
+fn update_stamp<R>(f: impl Fn(&mut Stamp) -> R) -> Option<R> {
+    let run = || state::update(STATE, |s: &mut Stamp| Ok(f(s)));
+    run().ok().or_else(|| {
+        let _ = std::fs::remove_file(
+            crate::paths::state_dir()
+                .ok()?
+                .join(format!("{STATE}.json")),
+        );
+        run().ok()
+    })
+}
 
-/// Start the refresh in the background if it applies to this run.
-pub fn start(ctx: &Ctx) -> Option<Pending> {
+/// Should this run take part in update checks at all?
+pub fn applies(ctx: &Ctx) -> bool {
     let forced = cfg!(debug_assertions) && env("FORCE_UPDATE_CHECK").is_some();
-    if ctx.json
+    !(ctx.json
         || env("NO_UPDATE_CHECK").is_some()
         || std::env::var("CI").is_ok_and(|v| v == "true")
-        || !(forced || std::io::stderr().is_terminal())
-    {
-        return None;
-    }
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        refresh();
-        let _ = tx.send(());
-    });
-    Some(Pending(rx))
+        || !(forced || std::io::stderr().is_terminal()))
 }
 
-/// Print the stored notice. Waits at most 100 ms for the refresh, never longer.
-pub fn finish(p: Option<Pending>) {
-    let Some(Pending(rx)) = p else { return };
-    let _ = rx.recv_timeout(EXIT_WAIT);
-    let latest = state::read::<Stamp>(STATE)
-        .ok()
-        .and_then(|s| s.latest)
-        .and_then(|t| normalise(&t));
-    if let Some(l) = latest
+/// At exit: print the notice from state (never the network), then, when a refresh is due
+/// (checked over a day ago and attempted over an hour ago), stamp the attempt and start a
+/// detached child to do it. Nothing here waits.
+pub fn finish() {
+    let stamp: Stamp = state::read(STATE).unwrap_or_default();
+    if let Some(l) = stamp.latest.as_deref().and_then(normalise)
         && is_newer(&l, env!("CARGO_PKG_VERSION"))
     {
         eprintln!(
@@ -159,6 +152,34 @@ pub fn finish(p: Option<Pending>) {
             b = brand::BIN
         );
     }
+    let due = update_stamp(|s| {
+        let t = now();
+        let due = (s.checked_unix > t || t - s.checked_unix >= DAY)
+            && (s.attempted_unix > t || t - s.attempted_unix >= HOUR);
+        if due {
+            s.attempted_unix = t;
+        }
+        due
+    });
+    if due == Some(true) {
+        spawn_refresh();
+    }
+}
+
+fn spawn_refresh() {
+    use std::process::{Command, Stdio};
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut cmd = Command::new(exe);
+    cmd.arg(REFRESH_CMD)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    // Never waited on: it outlives us and is reparented.
+    let _ = cmd.spawn();
 }
 
 #[cfg(test)]
