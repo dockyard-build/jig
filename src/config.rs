@@ -73,7 +73,7 @@ fn env_name(key: &str) -> String {
 fn is_local_only(key: &str) -> bool {
     matches!(
         key,
-        "editor" | "worktrees.dir" | "ports.base" | "ports.block_size"
+        "editor" | "worktrees.dir" | "ports.base" | "ports.block_size" | "toolchain.provider"
     ) || key.rsplit('.').next() == Some("cmd")
 }
 
@@ -451,6 +451,7 @@ mod tests {
         assert!(is_local_only("agent.claude.cmd"));
         assert!(!is_local_only("deploy.provider"));
         assert!(is_local_only("worktrees.dir"));
+        assert!(is_local_only("toolchain.provider"));
         assert!(is_local_only("ports.base") && is_local_only("ports.block_size"));
         assert_eq!(env_name("deploy.provider"), "JIG_DEPLOY_PROVIDER");
     }

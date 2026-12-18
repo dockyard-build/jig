@@ -8,8 +8,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    agent, branch, clean, clone, config, deploy, doctor, gh, open, perf, plugin, ports, provider,
-    save, shell, start, status, sync, trust, wt,
+    agent, branch, clean, clone, config, deploy, doctor, gh, install, open, perf, plugin, ports,
+    provider, save, shell, start, status, sync, trust, wt,
 };
 
 #[derive(Parser)]
@@ -125,7 +125,10 @@ pub enum Commands {
     PagePerf(perf::page::Options),
 
     /// Check that the tools this project needs are installed at the right versions
-    Doctor,
+    Doctor(doctor::Opts),
+
+    /// Install a tool (node, rust, go, python, pnpm, yarn, git, gh, tmux) with mise, brew, rustup or corepack
+    Install(install::Opts),
 
     /// Show the branch, how far it is from upstream, and changes grouped by area
     Status,
@@ -204,7 +207,7 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             plugins::exec(&ctx, &project, &name, &args[1..])
         }
         Commands::Provider { action } => provider::run(&ctx, action),
-        Commands::Doctor => doctor::run(&ctx),
+        Commands::Doctor(o) => doctor::run(&ctx, o),
         Commands::Ci { target } => gh::ci(&ctx, target),
         command => run_builtin(&ctx, command).map(|()| ExitCode::SUCCESS),
     }
@@ -214,11 +217,12 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
     match command {
         Commands::External(_)
         | Commands::Provider { .. }
-        | Commands::Doctor
+        | Commands::Doctor(_)
         | Commands::Ci { .. } => {
             unreachable!("handled in run")
         }
         Commands::Plugin { action } => plugin::run(ctx, action),
+        Commands::Install(o) => install::run(ctx, o),
         Commands::Status => status::run(ctx),
         Commands::Save(o) => save::run(ctx, o),
         Commands::Sync(o) => sync::sync(ctx, o),

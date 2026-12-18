@@ -3,11 +3,13 @@
 
 mod agent;
 mod deploy;
+mod toolchain;
 
 use super::Provider;
 
 pub fn all() -> Vec<Box<dyn Provider>> {
     let mut v = deploy::all();
     v.extend(agent::all());
+    v.extend(toolchain::all());
     v
 }

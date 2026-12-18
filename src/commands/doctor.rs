@@ -2,16 +2,19 @@
 //!
 //! A check with `ok: true` and a `fix` is a warning (nice to have, not required).
 
+use std::io::{BufRead, Write};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use anyhow::Result;
+use clap::Args;
 use serde::Serialize;
 
 use crate::config::Config;
 use crate::detect::{self, StackKind};
-use crate::output::{Ctx, emit};
+use crate::output::{Ctx, JigError, emit};
 use crate::paths;
+use crate::toolchain;
 use crate::trust::{self, TrustStatus};
 use crate::util::stdout_within;
 
@@ -235,42 +238,204 @@ pub fn checks() -> Vec<Check> {
     out
 }
 
-pub fn run(ctx: &Ctx) -> Result<ExitCode> {
+#[derive(Args)]
+pub struct Opts {
+    /// Install what's missing or too old with a toolchain provider
+    #[arg(long)]
+    fix: bool,
+    /// With --fix, print the plan and stop
+    #[arg(long, requires = "fix")]
+    dry_run: bool,
+}
+
+fn render(checks: &[Check]) -> String {
+    let mut s = String::new();
+    for c in checks {
+        let mark = if !c.ok {
+            "FAIL"
+        } else if c.is_warning() {
+            "warn"
+        } else {
+            "ok  "
+        };
+        s += &format!("{mark} {}", c.name);
+        if let Some(f) = c.found.as_deref().filter(|f| !f.is_empty()) {
+            s += &format!(" {f}");
+        }
+        if let Some(w) = &c.wanted {
+            s += &format!(" (wanted {w})");
+        }
+        if let Some(fix) = &c.fix {
+            s += &format!(" -> {fix}");
+        }
+        s.push('\n');
+    }
+    s
+}
+
+fn exit(ok: bool) -> ExitCode {
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+pub fn run(ctx: &Ctx, o: Opts) -> Result<ExitCode> {
+    if o.fix {
+        return fix(ctx, o.dry_run);
+    }
     let checks = checks();
     let ok = checks.iter().all(|c| c.ok);
     emit(
         ctx,
         &serde_json::json!({ "checks": checks, "ok": ok }),
+        || render(&checks),
+    )?;
+    Ok(exit(ok))
+}
+
+/// A failing check `--fix` can't repair, and why.
+#[derive(Serialize)]
+struct Unfixable {
+    name: String,
+    reason: String,
+}
+
+fn plan_text(plan: &[(Check, toolchain::Install)], unfixable: &[Unfixable]) -> String {
+    let mut s = String::new();
+    for (c, i) in plan {
+        let cmds: Vec<String> = i
+            .steps
+            .iter()
+            .map(|st| toolchain::show(st.argv.as_deref()))
+            .collect();
+        let wanted = c.wanted.as_deref().unwrap_or("any version");
+        s += &format!(
+            "{} ({wanted}) with {}: {}\n",
+            c.name,
+            i.name,
+            cmds.join(" && ")
+        );
+    }
+    s + &unfixable_text(unfixable)
+}
+
+fn unfixable_text(unfixable: &[Unfixable]) -> String {
+    unfixable
+        .iter()
+        .map(|u| format!("not fixable automatically: {}: {}\n", u.name, u.reason))
+        .collect()
+}
+
+fn fix(ctx: &Ctx, dry_run: bool) -> Result<ExitCode> {
+    let project = paths::project(&std::env::current_dir()?)?;
+    let cfg = Config::load(&project);
+    let mut plan = vec![];
+    let mut unfixable = vec![];
+    for c in checks().into_iter().filter(|c| !c.ok) {
+        if !toolchain::TOOLS.contains(&c.name.as_str()) {
+            let reason = c.fix.clone().or(c.found.clone()).unwrap_or_default();
+            unfixable.push(Unfixable {
+                name: c.name,
+                reason,
+            });
+            continue;
+        }
+        // A range like ">=3.9,<4": the first part is what the check compares, so it is the one used.
+        let wanted = c.wanted.as_deref().and_then(|w| w.split(',').next());
+        let Ok(cfg) = &cfg else {
+            unfixable.push(Unfixable {
+                name: c.name,
+                reason: "fix the config first (see the config check)".into(),
+            });
+            continue;
+        };
+        match toolchain::prepare(ctx, cfg, &project, &c.name, wanted) {
+            Ok(i) => plan.push((c, i)),
+            Err(e) => unfixable.push(Unfixable {
+                name: c.name,
+                reason: format!("{e:#}"),
+            }),
+        }
+    }
+    let steps = |i: &toolchain::Install| -> Vec<serde_json::Value> {
+        i.steps
+            .iter()
+            .map(|s| serde_json::json!({ "op": s.op, "argv": s.argv }))
+            .collect()
+    };
+    let plan_json: Vec<_> = plan
+        .iter()
+        .map(|(c, i)| {
+            let argv = i
+                .steps
+                .iter()
+                .find(|s| s.op == "install")
+                .and_then(|s| s.argv.clone());
+            serde_json::json!({
+                "tool": c.name, "wanted": c.wanted, "provider": i.name,
+                "argv": argv, "steps": steps(i),
+            })
+        })
+        .collect();
+    if dry_run {
+        emit(
+            ctx,
+            &serde_json::json!({ "plan": plan_json, "not_fixable": unfixable }),
+            || plan_text(&plan, &unfixable),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !plan.is_empty() && !ctx.yes {
+        if !ctx.interactive {
+            return Err(JigError::new(
+                "confirmation_required",
+                "refusing to install tools without confirmation",
+            )
+            .with_hint("pass --yes (or --dry-run to preview)")
+            .into());
+        }
+        eprint!("{}Run these? [y/N] ", plan_text(&plan, &unfixable));
+        std::io::stderr().flush()?;
+        let mut a = String::new();
+        std::io::stdin().lock().read_line(&mut a)?;
+        if !matches!(a.trim(), "y" | "Y" | "yes") {
+            eprintln!("Aborted");
+            return Ok(ExitCode::from(1));
+        }
+    }
+    let mut results = vec![];
+    for (c, i) in &plan {
+        eprintln!("Installing {} with {}...", c.name, i.name);
+        results.push(match i.run() {
+            Ok(()) => serde_json::json!({ "tool": c.name, "ok": true }),
+            Err(e) => {
+                serde_json::json!({ "tool": c.name, "ok": false, "error": format!("{e:#}") })
+            }
+        });
+    }
+    let checks = checks();
+    let ok = checks.iter().all(|c| c.ok);
+    emit(
+        ctx,
+        &serde_json::json!({
+            "plan": plan_json, "results": results, "not_fixable": unfixable,
+            "checks": checks, "ok": ok,
+        }),
         || {
             let mut s = String::new();
-            for c in &checks {
-                let mark = if !c.ok {
-                    "FAIL"
-                } else if c.is_warning() {
-                    "warn"
-                } else {
-                    "ok  "
-                };
-                s += &format!("{mark} {}", c.name);
-                if let Some(f) = c.found.as_deref().filter(|f| !f.is_empty()) {
-                    s += &format!(" {f}");
+            for r in &results {
+                let tool = r["tool"].as_str().unwrap_or("");
+                match r["error"].as_str() {
+                    None => s += &format!("installed {tool}\n"),
+                    Some(e) => s += &format!("failed {tool}: {e}\n"),
                 }
-                if let Some(w) = &c.wanted {
-                    s += &format!(" (wanted {w})");
-                }
-                if let Some(fix) = &c.fix {
-                    s += &format!(" -> {fix}");
-                }
-                s.push('\n');
             }
-            s
+            s + &unfixable_text(&unfixable) + &render(&checks)
         },
     )?;
-    Ok(if ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    })
+    Ok(exit(ok))
 }
 
 #[cfg(test)]
