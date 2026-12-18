@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use assert_cmd::Command;
 
 /// Serves `body` to every request on a local port; returns the URL and the raw requests seen.
-fn server(body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+fn server(body: impl Into<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let body: String = body.into();
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/latest", l.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(vec![]));
@@ -48,25 +49,55 @@ fn jig(dir: &Path, url: &str) -> Command {
 
 const NOTICE: &str = "jig 99.0.0 is available";
 
+/// Run until the notice shows up (the background refresh can lose the 100 ms race on a cold
+/// start; the next run retries), returning every run's stderr.
+fn until_notice(dir: &Path, url: &str) -> String {
+    let mut all = String::new();
+    for _ in 0..40 {
+        let out = jig(dir, url).output().unwrap();
+        assert!(out.status.success());
+        all += &String::from_utf8_lossy(&out.stderr);
+        if all.contains(NOTICE) {
+            return all;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("no notice; stderr so far: {all:?}");
+}
+
+/// A few runs of a server that never yields a valid newer tag: returns all stderr.
+fn few_runs(dir: &Path, url: &str, seen: &Mutex<Vec<String>>) -> String {
+    let mut all = String::new();
+    for _ in 0..40 {
+        let out = jig(dir, url).output().unwrap();
+        all += &String::from_utf8_lossy(&out.stderr);
+        if !seen.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // One more run so a stored (bad) answer would show.
+    all += &String::from_utf8_lossy(&jig(dir, url).output().unwrap().stderr);
+    assert!(!seen.lock().unwrap().is_empty(), "no request made");
+    all
+}
+
 #[test]
 fn notice_when_newer_then_throttled_for_a_day() {
     let dir = tempfile::tempdir().unwrap();
     let (url, seen) = server(r#"{"tag_name":"v99.0.0"}"#);
+    until_notice(dir.path(), &url);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    {
+        let lower = seen.lock().unwrap()[0].to_lowercase();
+        assert!(lower.contains(&format!("user-agent: jig/{}", env!("CARGO_PKG_VERSION"))));
+        assert!(!lower.contains("authorization"));
+    }
+    // Later runs print the stored notice without another request.
     jig(dir.path(), &url)
         .assert()
         .success()
         .stderr(predicates::str::contains(NOTICE));
-    {
-        let reqs = seen.lock().unwrap();
-        assert_eq!(reqs.len(), 1);
-        let lower = reqs[0].to_lowercase();
-        assert!(lower.contains(&format!("user-agent: jig/{}", env!("CARGO_PKG_VERSION"))));
-        assert!(!lower.contains("authorization"));
-    }
-    jig(dir.path(), &url)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains(NOTICE).not());
     assert_eq!(seen.lock().unwrap().len(), 1, "second run made a request");
 }
 
@@ -74,11 +105,33 @@ fn notice_when_newer_then_throttled_for_a_day() {
 fn no_notice_when_not_newer() {
     let dir = tempfile::tempdir().unwrap();
     let (url, seen) = server(r#"{"tag_name":"v0.0.1"}"#);
-    jig(dir.path(), &url)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("available").not());
-    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(!few_runs(dir.path(), &url, &seen).contains("available"));
+}
+
+#[test]
+fn hostile_tag_is_never_printed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, seen) = server(r#"{"tag_name":"v99.0.0\u001b]0;pwned\u0007"}"#);
+    let err = few_runs(dir.path(), &url, &seen);
+    assert!(
+        !err.contains('\x1b') && !err.contains("available"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn oversized_and_non_json_bodies_are_ignored() {
+    for body in [
+        format!(
+            r#"{{"pad":"{}","tag_name":"v99.0.0"}}"#,
+            "a".repeat(300 * 1024)
+        ),
+        "<html>not json</html>".to_string(),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, seen) = server(body);
+        assert!(!few_runs(dir.path(), &url, &seen).contains("available"));
+    }
 }
 
 #[test]
@@ -111,8 +164,6 @@ fn unreachable_server_is_silent() {
         .success()
         .stderr("");
 }
-
-use predicates::prelude::PredicateBooleanExt;
 
 // ---- upgrade --self -------------------------------------------------------------------------
 

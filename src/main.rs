@@ -26,8 +26,8 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(ctx.color)
         .init();
-    // The stdio server owns stdout and stderr protocol traffic; never add a notice there.
-    let pending = if matches!(cli.command, Some(Commands::Mcp)) {
+    // No notice from the stdio server, or from `upgrade` itself.
+    let pending = if matches!(cli.command, Some(Commands::Mcp | Commands::Upgrade(_))) {
         None
     } else {
         jig::update::start(&ctx)

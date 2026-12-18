@@ -195,30 +195,39 @@ pub fn checks() -> Vec<Check> {
         }
     }
 
-    let mut cfg_check = Check::new("config", true);
-    match Config::load(&project) {
-        Ok(cfg) => {
-            if let Some(p) = cfg.get_str("deploy.provider")
-                && matches!(p.as_str(), "vercel" | "netlify" | "fly")
-            {
-                out.push(tool_check(
-                    &format!("deploy:{p}"),
-                    &p,
-                    None,
-                    &format!("install the {p} CLI"),
-                ));
-            }
-        }
-        Err(e) => {
-            cfg_check.ok = false;
-            cfg_check.found = Some(format!("{e:#}"));
-            cfg_check.fix = Some("fix the syntax error in the file named above".into());
-        }
+    let (cfg_check, cfg) = config_check(&project);
+    if let Some(cfg) = cfg
+        && let Some(p) = cfg.get_str("deploy.provider")
+        && matches!(p.as_str(), "vercel" | "netlify" | "fly")
+    {
+        out.push(tool_check(
+            &format!("deploy:{p}"),
+            &p,
+            None,
+            &format!("install the {p} CLI"),
+        ));
     }
     out.insert(3, cfg_check);
+    out.push(trust_check(&project));
+    out
+}
 
+fn config_check(project: &paths::Project) -> (Check, Option<Config>) {
+    let mut c = Check::new("config", true);
+    match Config::load(project) {
+        Ok(cfg) => (c, Some(cfg)),
+        Err(e) => {
+            c.ok = false;
+            c.found = Some(format!("{e:#}"));
+            c.fix = Some("fix the syntax error in the file named above".into());
+            (c, None)
+        }
+    }
+}
+
+fn trust_check(project: &paths::Project) -> Check {
     let mut t = Check::new("trust", true);
-    match trust::status(&project) {
+    match trust::status(project) {
         Ok(TrustStatus::NotNeeded) => t.found = Some("no commands".into()),
         Ok(TrustStatus::Trusted) => t.found = Some("trusted".into()),
         Ok(TrustStatus::Untrusted { .. }) => {
@@ -234,7 +243,23 @@ pub fn checks() -> Vec<Check> {
             t.found = Some(format!("{e:#}"));
         }
     }
-    out.push(t);
+    t
+}
+
+/// The cheap subset for the home screen: git and tmux present, config parses, trust status.
+/// No project-tool version probes.
+pub fn quick_checks() -> Vec<Check> {
+    let mut out = vec![
+        tool_check("git", "git", None, "install git: https://git-scm.com"),
+        optional("tmux", "install tmux (brew install tmux)"),
+    ];
+    if let Ok(project) = std::env::current_dir()
+        .map_err(anyhow::Error::from)
+        .and_then(|d| paths::project(&d))
+    {
+        out.push(config_check(&project).0);
+        out.push(trust_check(&project));
+    }
     out
 }
 

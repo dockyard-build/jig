@@ -33,7 +33,7 @@ fn warnings() -> Vec<String> {
     let (tx, rx) = mpsc::channel();
     // ponytail: a slow probe keeps running detached until exit; fine for a short-lived process.
     std::thread::spawn(move || {
-        let _ = tx.send(doctor::checks());
+        let _ = tx.send(doctor::quick_checks());
     });
     match rx.recv_timeout(DOCTOR_CAP) {
         Ok(checks) => checks
