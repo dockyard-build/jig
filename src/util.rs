@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::{ErrorKind, Read};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -76,6 +77,20 @@ pub fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
         .ok_or_else(|| format!("duration `{s}` must be positive"))
 }
 
+/// `s` with control characters (C0 except tab, DEL, C1, so also ESC) replaced by U+FFFD, for
+/// printing text from elsewhere (PR titles, paths, process names) on a terminal.
+pub fn printable(s: &str) -> Cow<'_, str> {
+    let bad = |c: char| c.is_control() && c != '\t';
+    if !s.chars().any(bad) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(
+        s.chars()
+            .map(|c| if bad(c) { '\u{FFFD}' } else { c })
+            .collect(),
+    )
+}
+
 /// Prepend https:// when the URL has no scheme.
 pub fn with_scheme(url: &str) -> String {
     if url.contains("://") {
@@ -141,6 +156,19 @@ pub fn git(args: &[&str], cwd: &std::path::Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[test]
+    fn printable_replaces_control_characters() {
+        use super::printable;
+        assert!(matches!(
+            printable("plain\ttab é"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            printable("a\x1b[31mb\nc\x7fd\u{9b}e\x00"),
+            "a\u{FFFD}[31mb\u{FFFD}c\u{FFFD}d\u{FFFD}e\u{FFFD}"
+        );
+    }
 
     #[test]
     fn parses_durations() {

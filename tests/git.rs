@@ -717,3 +717,37 @@ fn git_commands_are_builtin_names() {
         assert!(names.contains(&n.to_string()), "{n}");
     }
 }
+
+#[test]
+fn prs_human_output_neutralises_terminal_escapes() {
+    let fx = fixture();
+    let (bin, _) = fake_bin(Some(
+        r#"echo '[{"number":1,"title":"evil \u001b]0;pwned\u0007 title","headRefName":"x\u001b[2J","url":"u","isDraft":false,"statusCheckRollup":[]}]'"#,
+    ));
+    let out = jig(&fx.work)
+        .env("PATH", bin.path())
+        .arg("prs")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains('\x1b') && !text.contains('\x07'), "{text:?}");
+    assert!(
+        text.contains("evil \u{FFFD}]0;pwned\u{FFFD} title"),
+        "{text:?}"
+    );
+    // JSON keeps the text as it came.
+    let out = jig(&fx.work)
+        .env("PATH", bin.path())
+        .args(["--json", "prs"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        json(&out)["prs"][0]["title"],
+        "evil \u{1b}]0;pwned\u{7} title"
+    );
+}

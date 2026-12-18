@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::output::{self, Ctx, JigError, emit};
 use crate::paths::{self, Project};
 use crate::providers::{Context, Kind, Request};
-use crate::util::git as run_git;
+use crate::util::{git as run_git, printable};
 use crate::{brand, git, ports, trust, worktree};
 
 const DEFAULT_IDLE_MINUTES: u64 = 5;
@@ -500,11 +500,11 @@ fn ls(ctx: &Ctx, project: &Project) -> Result<()> {
             .map(|r| {
                 format!(
                     "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                    r["name"].as_str().unwrap_or(""),
-                    r["agent"].as_str().unwrap_or(""),
+                    printable(r["name"].as_str().unwrap_or("")),
+                    printable(r["agent"].as_str().unwrap_or("")),
                     r["mode"].as_str().unwrap_or(""),
-                    r["branch"].as_str().unwrap_or(""),
-                    r["status"].as_str().unwrap_or(""),
+                    printable(r["branch"].as_str().unwrap_or("")),
+                    printable(r["status"].as_str().unwrap_or("")),
                     r["changed"]
                         .as_u64()
                         .map_or("?".into(), |n| format!("{n} changed")),

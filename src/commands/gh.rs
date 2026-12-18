@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::git;
 use crate::output::{Ctx, JigError, emit};
-use crate::util::git as run_git;
+use crate::util::{git as run_git, printable};
 
 #[derive(Args)]
 pub struct PrOpts {
@@ -146,9 +146,9 @@ pub fn prs(ctx: &Ctx) -> Result<()> {
                 "#{:<5} {:<8} {}{}  [{}]",
                 p["number"],
                 rollup(&p["statusCheckRollup"]),
-                p["title"].as_str().unwrap_or(""),
+                printable(p["title"].as_str().unwrap_or("")),
                 draft,
-                p["headRefName"].as_str().unwrap_or("")
+                printable(p["headRefName"].as_str().unwrap_or(""))
             );
         }
         if s.is_empty() {
@@ -233,9 +233,9 @@ pub fn ci(ctx: &Ctx, target: Option<String>) -> Result<ExitCode> {
             let _ = writeln!(
                 s,
                 "{:<10} {}  {}",
-                c["state"].as_str().unwrap_or(""),
-                c["name"].as_str().unwrap_or(""),
-                c["link"].as_str().unwrap_or("")
+                printable(c["state"].as_str().unwrap_or("")),
+                printable(c["name"].as_str().unwrap_or("")),
+                printable(c["link"].as_str().unwrap_or(""))
             );
         }
         if s.is_empty() {

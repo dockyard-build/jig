@@ -20,7 +20,7 @@ use crate::agents::{self, runtime};
 use crate::clutter::{self, Kind, Scan};
 use crate::config::Config;
 use crate::output::{Ctx, JigError, cancelled, confirm, emit};
-use crate::util::{human_bytes, stdout_within};
+use crate::util::{human_bytes, printable, stdout_within};
 use crate::{paths, ports, worktree};
 
 #[derive(Args)]
@@ -399,7 +399,7 @@ fn proc_lines(v: &[Proc]) -> Vec<String> {
                 p.pid,
                 p.cpu,
                 human_bytes(p.memory as f64),
-                p.name
+                printable(&p.name)
             )
         })
         .collect()
@@ -469,13 +469,19 @@ fn render(
     if !o.is_empty() {
         let _ = writeln!(out, "\nOrphan worktrees (directory gone)");
         for w in o {
-            let _ = writeln!(out, "  {}/{}  {}", w.project, w.name, w.path.display());
+            let _ = writeln!(
+                out,
+                "  {}/{}  {}",
+                printable(&w.project),
+                printable(&w.name),
+                printable(&w.path.display().to_string())
+            );
         }
     }
     if !d.is_empty() {
         let _ = writeln!(out, "\nDead agents (no process, no session)");
         for a in d {
-            let _ = writeln!(out, "  {}/{}", a.project, a.name);
+            let _ = writeln!(out, "  {}/{}", printable(&a.project), printable(&a.name));
         }
     }
     if !s.items.is_empty() || !o.is_empty() || !d.is_empty() {
@@ -663,7 +669,13 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
             );
         }
         for a in &dead {
-            let _ = writeln!(out, "{:>10}  agent entry {}/{}", "-", a.project, a.name);
+            let _ = writeln!(
+                out,
+                "{:>10}  agent entry {}/{}",
+                "-",
+                printable(&a.project),
+                printable(&a.name)
+            );
         }
         out
     };

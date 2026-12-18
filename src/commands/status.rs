@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::git;
 use crate::output::{Ctx, emit};
+use crate::util::printable;
 
 pub fn run(ctx: &Ctx) -> Result<()> {
     let root = git::repo_root(&std::env::current_dir()?)?;
@@ -30,7 +31,7 @@ pub fn run(ctx: &Ctx) -> Result<()> {
     emit(ctx, &doc, || {
         let mut s = String::new();
         let name = branch.as_deref().unwrap_or("(detached HEAD)");
-        let _ = write!(s, "{name}");
+        let _ = write!(s, "{}", printable(name));
         if let Some(b) = &base {
             let _ = write!(s, " (base {b})");
         }
@@ -48,10 +49,10 @@ pub fn run(ctx: &Ctx) -> Result<()> {
         }
         for (area, mut list) in by_area {
             list.sort_by_key(|c| (c.kind, c.path.as_str()));
-            let _ = writeln!(s, "{area}");
+            let _ = writeln!(s, "{}", printable(area));
             for c in list {
                 let star = if c.staged { "*" } else { " " };
-                let _ = writeln!(s, "  {star}{:<10} {}", c.kind.label(), c.path);
+                let _ = writeln!(s, "  {star}{:<10} {}", c.kind.label(), printable(&c.path));
             }
         }
         s

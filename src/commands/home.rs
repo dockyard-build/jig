@@ -12,6 +12,7 @@ use crate::cli::Cli;
 use crate::commands::{agent, doctor, ports, status};
 use crate::output::{Ctx, capture, emit};
 use crate::paths;
+use crate::util::printable;
 
 /// Longest the doctor checks may hold the home screen up.
 const DOCTOR_CAP: Duration = Duration::from_millis(1500);
@@ -98,7 +99,7 @@ fn render(d: &Value) -> String {
             let b = &d["branch"];
             s += &format!(
                 "branch  {}",
-                b["name"].as_str().unwrap_or("(detached HEAD)")
+                printable(b["name"].as_str().unwrap_or("(detached HEAD)"))
             );
             if let (Some(a), Some(bh)) = (b["ahead"].as_u64(), b["behind"].as_u64()) {
                 s += &format!("  ahead {a}, behind {bh}");
@@ -114,8 +115,8 @@ fn render(d: &Value) -> String {
             .map(|a| {
                 format!(
                     "{} ({})",
-                    a["name"].as_str().unwrap_or("?"),
-                    a["status"].as_str().unwrap_or("?")
+                    printable(a["name"].as_str().unwrap_or("?")),
+                    printable(a["status"].as_str().unwrap_or("?"))
                 )
             })
             .collect();

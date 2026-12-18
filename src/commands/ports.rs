@@ -5,6 +5,7 @@ use serde_json::json;
 use crate::output::{Ctx, JigError, cancelled, confirm, emit};
 use crate::paths;
 use crate::ports::{self, Listener};
+use crate::util::printable;
 use crate::worktree;
 
 #[derive(Args)]
@@ -98,11 +99,13 @@ fn list(ctx: &Ctx, project: &paths::Project, all: bool) -> Result<()> {
                 "{}\t{}\t{}\t{}\t{}\n",
                 l.port,
                 l.pid,
-                l.process,
-                o.as_deref().unwrap_or("-"),
-                l.cwd
-                    .as_ref()
-                    .map_or("-".into(), |c| c.display().to_string())
+                printable(&l.process),
+                printable(o.as_deref().unwrap_or("-")),
+                printable(
+                    &l.cwd
+                        .as_ref()
+                        .map_or("-".into(), |c| c.display().to_string())
+                )
             );
         }
         s
@@ -129,13 +132,15 @@ fn free(ctx: &Ctx, project: &paths::Project, port: u32, dry_run: bool) -> Result
     for l in &found {
         eprintln!(
             "{} (pid {}) on port {}, cwd {}, worktree {}",
-            l.process,
+            printable(&l.process),
             l.pid,
             l.port,
-            l.cwd
-                .as_ref()
-                .map_or("-".into(), |c| c.display().to_string()),
-            ports::owner(l, &wts, &blocks).unwrap_or("-")
+            printable(
+                &l.cwd
+                    .as_ref()
+                    .map_or("-".into(), |c| c.display().to_string())
+            ),
+            printable(ports::owner(l, &wts, &blocks).unwrap_or("-"))
         );
     }
     for p in &pids {
