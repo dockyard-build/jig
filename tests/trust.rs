@@ -188,3 +188,26 @@ fn trust_records_the_shown_table_not_the_disk() {
         TrustStatus::Changed { .. }
     ));
 }
+
+#[test]
+fn subprojects_are_trusted_separately_and_the_root_keeps_the_repo_key() {
+    let d = repo("[run]\ndev = \"npm run dev\"\n");
+    let sub = d.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("jig.toml"), "[run]\ndev = \"cargo run\"\n").unwrap();
+    let root = project(d.path()).unwrap();
+    let child = project(&sub).unwrap();
+    // An entry keyed by the repo alone (older versions) is the root project file's.
+    assert_eq!(trust::key(&root), root.trust_key());
+    assert_ne!(trust::key(&child), trust::key(&root));
+    trust::record(&root, &toml_of(&d)).unwrap();
+    let sub_toml: toml::Table =
+        toml::from_str(&std::fs::read_to_string(sub.join("jig.toml")).unwrap()).unwrap();
+    assert!(matches!(
+        trust::status(&child).unwrap(),
+        TrustStatus::Untrusted { .. }
+    ));
+    trust::record(&child, &sub_toml).unwrap();
+    assert_eq!(trust::status(&child).unwrap(), TrustStatus::Trusted);
+    assert_eq!(trust::status(&root).unwrap(), TrustStatus::Trusted);
+}

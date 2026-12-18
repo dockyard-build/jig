@@ -75,9 +75,26 @@ pub fn load_toml(project: &Project) -> Result<toml::Table> {
     toml::from_str(&s).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// Where a project's trust is recorded: its repo (shared by every worktree) plus the project
+/// file's path inside the repo, so subprojects with their own jig.toml are trusted separately.
+/// The repo's root project file keeps the bare repo key, which is what older entries used.
+pub fn key(project: &Project) -> String {
+    let base = project.trust_key();
+    let rel = match (&project.config, &project.git_root) {
+        (Some(f), Some(g)) => f.strip_prefix(g).ok().map(|r| r.to_path_buf()),
+        _ => None,
+    };
+    match rel {
+        Some(r) if r != std::path::Path::new(brand::PROJECT_FILE) => {
+            format!("{base}#{}", r.to_string_lossy())
+        }
+        _ => base,
+    }
+}
+
 fn stored(project: &Project) -> Result<Option<String>> {
     let mut m: BTreeMap<String, String> = state::read(STORE)?;
-    Ok(m.remove(&project.trust_key()))
+    Ok(m.remove(&key(project)))
 }
 
 pub fn status(project: &Project) -> Result<TrustStatus> {
@@ -105,7 +122,7 @@ pub fn status_of(project: &Project, t: &toml::Table) -> Result<TrustStatus> {
 pub fn record(project: &Project, t: &toml::Table) -> Result<()> {
     let fp = fingerprint(t);
     state::update(STORE, |m: &mut BTreeMap<String, String>| {
-        m.insert(project.trust_key(), fp);
+        m.insert(key(project), fp);
         Ok(())
     })
 }
@@ -113,7 +130,7 @@ pub fn record(project: &Project, t: &toml::Table) -> Result<()> {
 /// Forget trust for the project; true if there was something to forget.
 pub fn revoke(project: &Project) -> Result<bool> {
     state::update(STORE, |m: &mut BTreeMap<String, String>| {
-        Ok(m.remove(&project.trust_key()).is_some())
+        Ok(m.remove(&key(project)).is_some())
     })
 }
 

@@ -19,7 +19,7 @@ pub struct Opts {
 
 pub fn run(ctx: &Ctx, opts: Opts) -> Result<()> {
     let project = paths::project(&std::env::current_dir()?)?;
-    let key = project.trust_key();
+    let key = trust::key(&project);
 
     if opts.revoke {
         let revoked = trust::revoke(&project)?;

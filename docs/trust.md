@@ -24,7 +24,7 @@ Anything that would run a project-defined command (`jig run`, `check`, `build`, 
 
 ## How it is tied to the file
 
-jig stores a SHA-256 fingerprint of the command-bearing tables, per project, in its state directory (`~/.local/state/jig/trust.json`, or `$JIG_STATE_DIR`). Change any of those tables and the fingerprint no longer matches: you are asked again. Edits to other parts of `jig.toml` do not matter. A project with no command tables is never asked.
+jig stores a SHA-256 fingerprint of the command-bearing tables, per project, in its state directory (`~/.local/state/jig/trust.json`, or `$JIG_STATE_DIR`). A project is its git repository (shared by all of its worktrees) plus the `jig.toml`'s path inside the repo, so a subproject with its own `jig.toml` is trusted separately from the root one. Change any of those tables and the fingerprint no longer matches: you are asked again. Edits to other parts of `jig.toml` do not matter. A project with no command tables is never asked.
 
 Trusting a project does not trust its dependencies or the scripts those commands call: read what you approve.
 
