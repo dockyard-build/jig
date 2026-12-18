@@ -85,10 +85,6 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn ok(&self) -> bool {
-        self.ok
-    }
-
     /// The summary table `check` prints.
     pub fn table(&self) -> String {
         let w = self.steps.iter().map(|s| s.name.len()).max().unwrap_or(0);
@@ -124,6 +120,9 @@ fn configured(key: &str, v: &toml::Value, single: bool) -> Result<Vec<Vec<String
     } else {
         "must be a command string or an array of them"
     };
+    if items.is_empty() {
+        return Err(invalid(key, "has no commands"));
+    }
     items
         .into_iter()
         .map(|i| {
@@ -149,7 +148,11 @@ fn label(argv: &[String]) -> String {
 }
 
 fn has_make_target(root: &Path, target: &str) -> bool {
-    std::fs::read_to_string(root.join("Makefile")).is_ok_and(|s| {
+    // make's own lookup order.
+    let text = ["GNUmakefile", "makefile", "Makefile"]
+        .iter()
+        .find_map(|f| std::fs::read_to_string(root.join(f)).ok());
+    text.is_some_and(|s| {
         s.lines().any(|l| {
             l.strip_prefix(target)
                 .and_then(|r| r.strip_prefix(':'))
@@ -227,14 +230,23 @@ fn plan(ctx: &Ctx, project: &Project, task: Task) -> Result<Vec<Step>> {
     let table = trust::load_toml(project)?;
     if let Some(v) = table.get(task.key()) {
         trust::require_table(ctx, project, &table, &mut std::io::stdin().lock())?;
-        return Ok(configured(task.key(), v, task == Task::Run)?
+        let mut steps: Vec<Step> = configured(task.key(), v, task == Task::Run)?
             .into_iter()
             .map(|argv| Step {
                 name: label(&argv),
                 argv,
                 sep: false,
             })
-            .collect());
+            .collect();
+        // Repeated labels get -2, -3 so `--only` can tell them apart.
+        let names: Vec<String> = steps.iter().map(|s| s.name.clone()).collect();
+        for (i, s) in steps.iter_mut().enumerate() {
+            let n = names[..i].iter().filter(|x| **x == names[i]).count();
+            if n > 0 {
+                s.name = format!("{}-{}", s.name, n + 1);
+            }
+        }
+        return Ok(steps);
     }
     let steps = detected(task, &project.root)?;
     if steps.is_empty() {
@@ -268,19 +280,33 @@ fn port_block(project: &Project) -> Result<ports::Block> {
     ports::block_for(project, &worktree_name(project))
 }
 
-/// Replace `{{port}}` (the only variable) in every token.
-fn substitute(steps: &mut [Step], project: &Project) -> Result<()> {
-    if !steps
+/// Replace `{{port}}` (the only variable) in every token. The worktree's port block is
+/// allocated only when a token needs it or `always` (`run`); if that fails for a task that
+/// doesn't need it, warn and carry on without PORT.
+fn ports_for(project: &Project, steps: &mut [Step], always: bool) -> Result<Option<ports::Block>> {
+    let used = steps
         .iter()
-        .any(|s| s.argv.iter().any(|a| a.contains("{{port}}")))
-    {
-        return Ok(());
+        .any(|s| s.argv.iter().any(|a| a.contains("{{port}}")));
+    if !used && !always {
+        return Ok(None);
     }
-    let port = port_block(project)?.base.to_string();
+    let block = match port_block(project) {
+        Ok(b) => b,
+        Err(e) if !always => {
+            eprintln!("warning: no port block, PORT not set: {e:#}");
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let port = block.base.to_string();
     for a in steps.iter_mut().flat_map(|s| s.argv.iter_mut()) {
         *a = a.replace("{{port}}", &port);
     }
-    Ok(())
+    Ok(Some(block))
+}
+
+fn env_of(b: Option<ports::Block>) -> Vec<(String, String)> {
+    b.as_ref().map(ports::env).unwrap_or_default()
 }
 
 fn append_args(steps: &mut [Step], extra: &[String]) {
@@ -321,7 +347,15 @@ fn command(argv: &[String], dir: &Path, env: &[(String, String)], ctx: &Ctx) -> 
     c
 }
 
+fn announce(argv: &[String]) {
+    eprintln!(
+        "$ {}",
+        shlex::try_join(argv.iter().map(String::as_str)).unwrap_or_default()
+    );
+}
+
 fn run_step(step: &Step, dir: &Path, env: &[(String, String)], ctx: &Ctx) -> StepResult {
+    announce(&step.argv);
     let start = Instant::now();
     let status = command(&step.argv, dir, env, ctx).status();
     let (ok, exit_code) = match status {
@@ -366,14 +400,13 @@ fn run_steps(
     Report { steps: results, ok }
 }
 
-fn validate_only(steps: &[Step], only: &[String]) -> Result<()> {
-    let valid = |s: &str| {
-        steps
-            .iter()
-            .enumerate()
-            .any(|(i, st)| st.name == s || (i + 1).to_string() == s)
-    };
-    if let Some(bad) = only.iter().find(|o| !valid(o)) {
+/// The steps `--only` names (all when empty); an unknown name is a usage error.
+fn select(steps: Vec<Step>, only: &[String]) -> Result<Vec<Step>> {
+    let is = |i: usize, st: &Step, o: &String| *o == st.name || *o == (i + 1).to_string();
+    if let Some(bad) = only
+        .iter()
+        .find(|o| !steps.iter().enumerate().any(|(i, st)| is(i, st, o)))
+    {
         let names: Vec<String> = steps
             .iter()
             .enumerate()
@@ -385,35 +418,29 @@ fn validate_only(steps: &[Step], only: &[String]) -> Result<()> {
         )
         .into());
     }
-    Ok(())
+    if only.is_empty() {
+        return Ok(steps);
+    }
+    Ok(steps
+        .into_iter()
+        .enumerate()
+        .filter(|(i, s)| only.iter().any(|o| is(*i, s, o)))
+        .map(|(_, s)| s)
+        .collect())
 }
 
 /// Run the project's checks in `project.root`, all of them even after a failure.
 pub fn check(ctx: &Ctx, project: &Project, only: &[String]) -> Result<Report> {
-    let mut steps = plan(ctx, project, Task::Check)?;
-    validate_only(&steps, only)?;
-    if !only.is_empty() {
-        steps = steps
-            .into_iter()
-            .enumerate()
-            .filter(|(i, s)| {
-                only.iter()
-                    .any(|o| *o == s.name || *o == (i + 1).to_string())
-            })
-            .map(|(_, s)| s)
-            .collect();
-    }
-    substitute(&mut steps, project)?;
-    let env = ports::env(&port_block(project)?);
+    let mut steps = select(plan(ctx, project, Task::Check)?, only)?;
+    let env = env_of(ports_for(project, &mut steps, false)?);
     Ok(run_steps(ctx, &project.root, &env, &steps, true))
 }
 
 pub fn run_check(ctx: &Ctx, o: CheckOpts) -> Result<ExitCode> {
     let project = paths::project(&std::env::current_dir()?)?;
     if o.dry_run {
-        let mut steps = plan(ctx, &project, Task::Check)?;
-        validate_only(&steps, &o.only)?;
-        substitute(&mut steps, &project)?;
+        let mut steps = select(plan(ctx, &project, Task::Check)?, &o.only)?;
+        ports_for(&project, &mut steps, false)?;
         dry_run(ctx, &steps)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -431,12 +458,12 @@ pub fn run_build_test(ctx: &Ctx, task: Task, o: Opts) -> Result<ExitCode> {
     let project = paths::project(&std::env::current_dir()?)?;
     let mut steps = plan(ctx, &project, task)?;
     append_args(&mut steps, &o.args);
-    substitute(&mut steps, &project)?;
+    let block = ports_for(&project, &mut steps, false)?;
     if o.dry_run {
         dry_run(ctx, &steps)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let env = ports::env(&port_block(&project)?);
+    let env = env_of(block);
     let report = run_steps(ctx, &project.root, &env, &steps, false);
     if ctx.json {
         emit(ctx, &report, String::new)?;
@@ -456,18 +483,20 @@ pub fn run_dev(ctx: &Ctx, o: Opts) -> Result<ExitCode> {
     let project = paths::project(&std::env::current_dir()?)?;
     let mut steps = plan(ctx, &project, Task::Run)?;
     append_args(&mut steps, &o.args);
-    substitute(&mut steps, &project)?;
+    // A dry run only allocates when the command itself needs a port.
+    let block = ports_for(&project, &mut steps, !o.dry_run)?;
     if o.dry_run {
         dry_run(ctx, &steps)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let block = port_block(&project)?;
+    let block = block.expect("run always has a port block");
     eprintln!("{}: http://localhost:{}", brand::BIN, block.base);
     let step = &steps[0];
     let dir: PathBuf = project.root.clone();
     let env = ports::env(&block);
     #[cfg(unix)]
     {
+        announce(&step.argv);
         use std::os::unix::process::CommandExt;
         let e = command(&step.argv, &dir, &env, ctx).exec();
         Err(anyhow::Error::new(e).context(format!("failed to run `{}`", step.argv[0])))
@@ -475,6 +504,7 @@ pub fn run_dev(ctx: &Ctx, o: Opts) -> Result<ExitCode> {
     #[cfg(not(unix))]
     {
         let r = run_step(step, &dir, &env, ctx);
+        // (run_step announces again; harmless on this fallback path)
         Ok(if r.ok {
             ExitCode::SUCCESS
         } else {

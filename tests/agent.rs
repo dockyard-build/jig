@@ -765,3 +765,13 @@ fn review_runs_check_in_the_agent_worktree() {
     }
     assert_eq!(log.lines().count(), 2);
 }
+
+#[test]
+fn review_skips_an_untrusted_check_but_still_succeeds() {
+    let fx = Fx::new(Some("check = \"echo hi\"\n"));
+    let v = fx.ok(&["agent", "new", "feat"]);
+    wait_for(&exit_file(&v));
+    let out = fx.jig().args(["agent", "review", "feat"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("check skipped"));
+}

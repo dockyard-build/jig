@@ -326,3 +326,75 @@ fn build_stops_at_the_first_failing_step_with_its_exit_code() {
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(fx.log(), ["mytool boom"]);
 }
+
+#[test]
+fn announces_each_command_on_stderr_and_json_stdout_stays_one_document() {
+    let fx = Fx::new(&["pnpm"], &[("package.json", PKG), ("pnpm-lock.yaml", "")]);
+    let o = fx.jig(&["--json", "check"]);
+    let err = text(&o.stderr);
+    assert!(
+        err.contains("$ pnpm run typecheck\n") && err.contains("$ pnpm run test\n"),
+        "{err}"
+    );
+    assert_eq!(json(&o)["ok"], true);
+    let o = fx.jig(&["run"]);
+    assert!(
+        text(&o.stderr).contains("$ pnpm run dev\n"),
+        "{}",
+        text(&o.stderr)
+    );
+}
+
+#[test]
+fn dry_run_honours_only() {
+    let fx = Fx::new(&["pnpm"], &[("package.json", PKG), ("pnpm-lock.yaml", "")]);
+    let o = fx.jig(&["check", "--dry-run", "--only", "lint"]);
+    assert_eq!(text(&o.stdout).trim(), "pnpm run lint");
+    assert_eq!(
+        fx.jig(&["check", "--dry-run", "--only", "x"]).status.code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn empty_array_is_a_config_error() {
+    let fx = Fx::new(&[], &[("jig.toml", "check = []\n")]);
+    assert!(fx.jig(&["--yes", "trust"]).status.success());
+    let e = json(&fx.jig(&["--json", "check"]))["error"].clone();
+    assert_eq!(e["code"], "invalid_config");
+    assert!(e["message"].as_str().unwrap().contains("check"));
+}
+
+#[test]
+fn no_port_block_unless_the_command_uses_one() {
+    let fx = Fx::new(&["cargo"], &[("Cargo.toml", "")]);
+    assert!(fx.jig(&["build"]).status.success());
+    assert!(fx.jig(&["check"]).status.success());
+    assert!(!fx.env_log().contains("PORT=4"), "{}", fx.env_log());
+    assert!(
+        fx.env_log().lines().all(|l| l.starts_with("PORT= ")),
+        "{}",
+        fx.env_log()
+    );
+}
+
+#[test]
+fn duplicate_labels_are_suffixed() {
+    let fx = Fx::new(
+        &["pnpm"],
+        &[("jig.toml", "check = [\"pnpm lint a\", \"pnpm lint b\"]\n")],
+    );
+    assert!(fx.jig(&["--yes", "trust"]).status.success());
+    assert!(fx.jig(&["check", "--only", "lint-2"]).status.success());
+    assert_eq!(fx.log(), ["pnpm lint b"]);
+}
+
+#[test]
+fn gnumakefile_wins_over_makefile() {
+    let fx = Fx::new(
+        &["make"],
+        &[("GNUmakefile", "build:\n"), ("Makefile", "test:\n")],
+    );
+    assert!(fx.jig(&["build"]).status.success());
+    assert!(!fx.jig(&["test"]).status.success());
+}
