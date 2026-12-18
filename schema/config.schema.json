@@ -94,6 +94,15 @@
         }
       }
     },
+    "update": {
+      "type": "object",
+      "properties": {
+        "check": {
+          "type": "boolean",
+          "description": "Check daily for a newer release and print a notice (default true). Global file only."
+        }
+      }
+    },
     "mcp": {
       "type": "object",
       "properties": {

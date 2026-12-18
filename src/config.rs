@@ -83,6 +83,7 @@ fn is_local_only(key: &str) -> bool {
             | "templates.sources"
             | "secrets.dotenv-file.path"
             | "mcp.allow_writes"
+            | "update.check"
     ) || key.starts_with("templates.sources.")
         || key.rsplit('.').next() == Some("cmd")
         || (key.starts_with("agent.") && key.rsplit('.').next() == Some("auto"))

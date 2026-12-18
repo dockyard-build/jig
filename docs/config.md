@@ -29,6 +29,7 @@ Layers, highest first: environment, project `jig.toml`, global config.
 | `agent.idle_minutes` | integer | `5` | any | Minutes without log output after which a supervised agent shows as waiting. |
 | `agent.<name>.cmd` | string | the built-in's own program | global only | Replaces the program of a built-in agent provider (`claude`, `codex`, `aider`). |
 | `agent.<name>.auto` | boolean | `false` | global only | Always start that agent in its unattended mode, as if `--auto` was given. |
+| `update.check` | boolean | `true` | global only | Check daily for a newer release and print a one-line notice; `false` turns it off like `JIG_NO_UPDATE_CHECK=1`. |
 | `mcp.allow_writes` | boolean | `false` | global only | Lets `jig mcp` offer the write tools `save`, `wt_new` and `agent_new`. |
 
 Anything else you put in the file is kept and shown by `jig config list`.

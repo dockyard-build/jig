@@ -145,7 +145,7 @@ Orphaned worktree entries are only jig's records of directories that are already
 
 ## Update check
 
-At most once a day, when stderr is a terminal, jig checks GitHub for a newer release and prints a one-line notice at exit. The check runs in a detached background process, never delays a command, and sends only a generic `jig/<version>` User-Agent. It is silent under `--json` and when `CI=true`. Turn it off with `JIG_NO_UPDATE_CHECK=1`.
+At most once a day, when stderr is a terminal, jig checks GitHub for a newer release and prints a one-line notice at exit. The check runs in a detached background process, never delays a command, and sends only a generic `jig/<version>` User-Agent. It is silent under `--json` and when `CI=true`. Turn it off with `jig config set update.check false` or `JIG_NO_UPDATE_CHECK=1`.
 
 ## Output contract
 

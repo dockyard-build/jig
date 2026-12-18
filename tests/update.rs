@@ -181,7 +181,11 @@ fn silent_under_json_opt_out_and_ci() {
         .assert()
         .success()
         .stderr("");
+    std::fs::write(dir.path().join("c.toml"), "[update]\ncheck = false\n").unwrap();
+    jig(dir.path(), &url).assert().success().stderr("");
+    std::thread::sleep(std::time::Duration::from_millis(300)); // a refresh child would have asked
     assert_eq!(seen.lock().unwrap().len(), 0);
+    assert!(!dir.path().join("state/update-check.json").exists());
 }
 
 #[test]

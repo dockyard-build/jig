@@ -2,7 +2,8 @@
 //!
 //! A detached child process refreshes the latest release tag in state (daily, retried hourly
 //! after failures); at exit the notice is printed from state and nothing waits on the network. Silent under
-//! `--json`, `CI=true`, `JIG_NO_UPDATE_CHECK`, or when stderr isn't a terminal.
+//! `--json`, `CI=true`, `JIG_NO_UPDATE_CHECK`, global config `update.check = false`, or when
+//! stderr isn't a terminal.
 //!
 //! Debug builds only (integration tests use them): `JIG_UPDATE_URL` replaces the API URL and
 //! `JIG_FORCE_UPDATE_CHECK` skips the terminal test. Release builds ignore both.
@@ -129,11 +130,23 @@ fn update_stamp<R>(f: impl Fn(&mut Stamp) -> R) -> Option<R> {
     })
 }
 
+/// Global config `update.check` (default true). Read from the global file only, so a project
+/// can't turn it on or off.
+fn configured_on() -> bool {
+    crate::paths::config_file()
+        .and_then(|f| crate::config::Config::from_parts(f, None, Default::default()))
+        .ok()
+        .and_then(|c| c.get_global("update.check"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
 /// Should this run take part in update checks at all?
 pub fn applies(ctx: &Ctx) -> bool {
     let forced = cfg!(debug_assertions) && env("FORCE_UPDATE_CHECK").is_some();
     !(ctx.json
         || env("NO_UPDATE_CHECK").is_some()
+        || !configured_on()
         || std::env::var("CI").is_ok_and(|v| v == "true")
         || !(forced || std::io::stderr().is_terminal()))
 }
