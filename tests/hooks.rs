@@ -658,26 +658,25 @@ fn repo_has_no_vendor_name() {
         .map(|sep| ["claude", "code"].join(sep))
         .collect();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut hits = vec![];
-    fn walk(dir: &Path, needles: &[String], hits: &mut Vec<PathBuf>) {
-        for e in fs::read_dir(dir).unwrap().flatten() {
-            let p = e.path();
-            let name = e.file_name();
-            if [".git", "target"]
-                .contains(&name.to_string_lossy().as_ref())
-            {
-                continue;
-            }
-            if p.is_dir() {
-                walk(&p, needles, hits);
-            } else if let Ok(s) = fs::read_to_string(&p) {
-                let s = s.to_lowercase();
-                if needles.iter().any(|n| s.contains(n.as_str())) {
-                    hits.push(p);
-                }
-            }
-        }
-    }
-    walk(root, &needles, &mut hits);
+    // Only what git tracks: build output and local tool folders never ship.
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let hits: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .filter(|f| {
+            fs::read_to_string(root.join(f)).is_ok_and(|s| {
+                needles
+                    .iter()
+                    .any(|n| s.to_lowercase().contains(n.as_str()))
+            })
+        })
+        .map(String::from)
+        .collect();
     assert!(hits.is_empty(), "{hits:?}");
 }
