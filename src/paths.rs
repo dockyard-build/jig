@@ -80,7 +80,8 @@ impl Project {
     }
 }
 
-/// Find the project for `cwd`: the nearest project file up to the git root, else the git root, else `cwd`.
+/// Find the project for `cwd`: the nearest project file up to the git root (outside git: up to
+/// $HOME), else the git root, else `cwd`.
 pub fn project(cwd: &Path) -> Result<Project> {
     let cwd = cwd
         .canonicalize()
@@ -91,8 +92,16 @@ pub fn project(cwd: &Path) -> Result<Project> {
     let common_dir = git(&["rev-parse", "--git-common-dir"], &cwd)
         .ok()
         .map(|s| canon(&cwd.join(s)));
+    // Outside git the walk never leaves $HOME (and stays in cwd when cwd isn't under it), so a
+    // stray jig.toml in a shared parent like /tmp can't configure your directories.
+    let home = dirs::home_dir().map(|h| canon(&h));
     let config = cwd
         .ancestors()
+        .take_while(|d| {
+            *d == cwd.as_path()
+                || git_root.is_some()
+                || home.as_ref().is_some_and(|h| d.starts_with(h))
+        })
         .map(|d| d.join(brand::PROJECT_FILE))
         .find(|f| f.is_file())
         .filter(|f| git_root.as_ref().is_none_or(|g| f.starts_with(g)));

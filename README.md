@@ -81,7 +81,7 @@ Reports (`-o` / `--save`) are JSON when the file ends in `.json`, text otherwise
 
 ## Configuration
 
-Global settings live in `~/.config/jig/config.toml` on every OS (run `jig config path`), or wherever `$JIG_CONFIG` points. A project's `jig.toml` is the nearest one from the current directory up to the git root (the project root); it overrides global values, except keys that name a program or choose where things go on your machine, which only your global config can set.
+Global settings live in `~/.config/jig/config.toml` on every OS (run `jig config path`), or wherever `$JIG_CONFIG` points. A project's `jig.toml` is the nearest one from the current directory up to the git root (outside a git repo: up to your home directory, never above it); its directory is the project root; it overrides global values, except keys that name a program or choose where things go on your machine, which only your global config can set.
 
 Layers, highest first: environment (`JIG_<KEY>`), project `jig.toml`, global config. `jig config list` shows which layer each value comes from. Every key, its default and scope is in [docs/config.md](docs/config.md).
 

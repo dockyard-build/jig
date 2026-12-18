@@ -3,7 +3,7 @@
 Layers, highest first: environment, project `jig.toml`, global config.
 
 - **Global config** is `~/.config/jig/config.toml` on every OS, or the file `$JIG_CONFIG` points at (`jig config path`).
-- **Project `jig.toml`** is the nearest one between the current directory and the git root. It overrides global values, except the keys marked *global only*.
+- **Project `jig.toml`** is the nearest one between the current directory and the git root (outside a git repo: up to your home directory, never above it). It overrides global values, except the keys marked *global only*.
 - **Environment**: `JIG_<KEY>`, dots as underscores, upper case (`deploy.provider` is `JIG_DEPLOY_PROVIDER`).
 
 `jig config list` shows which layer each value comes from, `jig config schema` prints the JSON schema ([schema/config.schema.json](../schema/config.schema.json)). `jig config set` writes the global file; add `--project` for `jig.toml`.

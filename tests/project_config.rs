@@ -50,3 +50,26 @@ fn project_agent_auto_is_ignored() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains("true"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Outside git, the jig.toml walk stops at $HOME.
+#[test]
+fn walk_outside_git_stops_at_home() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let home = root.join("home");
+    std::fs::create_dir_all(home.join("a/b")).unwrap();
+    std::fs::write(root.join("jig.toml"), "[deploy]\nprovider = \"above\"\n").unwrap();
+    let get = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_jig"))
+            .current_dir(home.join("a/b"))
+            .env("HOME", &home)
+            .env("JIG_CONFIG", root.join("global.toml"))
+            .args(["--json", "config", "get", "deploy.provider"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(get()["error"]["code"], "not_found");
+    std::fs::write(home.join("jig.toml"), "[deploy]\nprovider = \"home\"\n").unwrap();
+    assert_eq!(get()["value"], "home");
+}
