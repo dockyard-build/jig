@@ -556,6 +556,8 @@ fn orphan_node(fx: &Fx, dir: &Path) -> Spawned {
     Spawned(String::from_utf8_lossy(&out.stdout).trim().parse().unwrap())
 }
 
+// On Linux an orphan is usually handed to a subreaper, not pid 1, so jig doesn't see it as orphaned.
+#[cfg(target_os = "macos")]
 #[test]
 fn memory_critical_stops_one_orphan_per_tick() {
     let fx = Fx::new("");
