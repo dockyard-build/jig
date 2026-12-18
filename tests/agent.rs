@@ -689,3 +689,46 @@ fn a_failed_launch_leaves_nothing_behind() {
             .unwrap();
     assert!(ports.as_array().unwrap().is_empty(), "{ports}");
 }
+
+#[test]
+fn identity_survives_narrow_columns() {
+    let fx = Fx::new(None);
+    fake_agent(&fx.bin, fx.tmp.path(), "claude", "exec sleep 5");
+    let task = "a task long enough that a twenty column ps would cut it off";
+    let out = fx
+        .jig()
+        .env("COLUMNS", "20")
+        .args(["--json", "agent", "new", task, "--name", "narrow"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["pid_id"].as_str().unwrap().ends_with(task), "{v}");
+    let mut stop = fx.jig();
+    let out = stop
+        .env("COLUMNS", "20")
+        .args(["--json", "agent", "stop", "narrow"])
+        .output()
+        .unwrap();
+    let s: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(s["stopped"], true);
+}
+
+#[test]
+fn a_missing_worktree_dir_is_named() {
+    let fx = Fx::new(None);
+    script(
+        &fx.bin.join("jig-provider-agent-elsewhere"),
+        r#"echo '{"ok":true,"result":{"argv":["claude","hi"],"cwd":"/nonexistent/jig-wt"}}'"#,
+    );
+    let e = fx.err(&["agent", "new", "x", "--agent", "elsewhere"]);
+    assert_eq!(
+        e["message"],
+        "worktree directory missing: /nonexistent/jig-wt"
+    );
+    assert!(!fx.has_branch("agent/x"));
+}

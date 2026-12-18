@@ -106,6 +106,13 @@ pub fn start(
     if let Some(d) = log.parent() {
         std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
+    if !cwd.is_dir() {
+        return Err(JigError::new(
+            "worktree_missing",
+            format!("worktree directory missing: {}", cwd.display()),
+        )
+        .into());
+    }
     let _ = std::fs::remove_file(exit);
     let mut env = env.to_vec();
     env.push((exit_env(), exit.to_string_lossy().into_owned()));
@@ -183,6 +190,7 @@ fn detached(_: &Path, _: &[String], _: &[(String, String)], _: &Path) -> Result<
 pub fn identity(pid: u32) -> Option<String> {
     let out = Command::new("ps")
         .args([
+            "-ww", // full command whatever COLUMNS says
             "-o",
             "stat=",
             "-o",
