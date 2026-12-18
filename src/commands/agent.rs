@@ -401,6 +401,14 @@ fn new(
             }
             return Err(e);
         }
+        let mut who = serde_json::Map::new();
+        who.insert("created_by".into(), json!(format!("agent:{agent}")));
+        if let Some(s) = &rec.session {
+            who.insert("session".into(), json!(s));
+        }
+        if let Err(e) = worktree::tag(project, &branch, who) {
+            eprintln!("warning: couldn't record who made the worktree: {e:#}");
+        }
         Ok((rec, block))
     })();
     let (rec, block) = match started {

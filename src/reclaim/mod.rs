@@ -11,8 +11,12 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-pub use apply::{Outcome, Pick, Selection, apply, free_bytes, log_path, parse_pick};
+pub use apply::{
+    Outcome, Pick, Selection, apply, build_folders, free_bytes, log_path, parse_pick, remove_build,
+    remove_worktree,
+};
 pub use classify::{Class, PrState, WtFacts, classify_build, classify_worktree};
+pub(crate) use scan::Recheck;
 pub use scan::{activity, scan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

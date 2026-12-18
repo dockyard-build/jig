@@ -485,13 +485,13 @@ fn scan_worktree(e: &WtEntry, rs: &RepoScan, linked: &[PathBuf], idle_days: u64)
 
 /// Fresh classification of linked worktrees right before acting on them, as a new scan would
 /// give it. Each repo is listed (and asked about PRs) once per run.
-pub(super) struct Recheck {
+pub(crate) struct Recheck {
     idle_days: u64,
     repos: HashMap<PathBuf, RepoScan>,
 }
 
 impl Recheck {
-    pub(super) fn new(idle_days: u64) -> Recheck {
+    pub(crate) fn new(idle_days: u64) -> Recheck {
         Recheck {
             idle_days,
             repos: HashMap::new(),
@@ -501,6 +501,17 @@ impl Recheck {
     /// The class of the worktree at `path` (canonical) of `repo`, with `in_use` false (the
     /// caller checks processes); None when git no longer lists it.
     pub(super) fn worktree(&mut self, repo: &Path, path: &Path) -> Option<(Class, String)> {
+        let (facts, locked) = self.facts(repo, path)?;
+        let (class, reason) = classify_worktree(&facts);
+        Some(if locked && class == Class::Safe {
+            (Class::Review, "locked with `git worktree lock`".into())
+        } else {
+            (class, reason)
+        })
+    }
+
+    /// What a scan learns about that worktree, and whether it is locked.
+    pub(crate) fn facts(&mut self, repo: &Path, path: &Path) -> Option<(WtFacts, bool)> {
         let rs = self
             .repos
             .entry(repo.to_path_buf())
@@ -517,19 +528,16 @@ impl Recheck {
             .skip(1)
             .find(|e| e.path.canonicalize().ok().as_deref() == Some(path))?
             .clone();
-        let s = scan_worktree(&e, rs, &linked, self.idle_days);
-        let (class, reason) = classify_worktree(&s.facts);
-        Some(if e.locked && class == Class::Safe {
-            (Class::Review, "locked with `git worktree lock`".into())
-        } else {
-            (class, reason)
-        })
+        Some((
+            scan_worktree(&e, rs, &linked, self.idle_days).facts,
+            e.locked,
+        ))
     }
 }
 
 /// Build folders under the checkout `owner`, not descending into them, `.git`, other
 /// filesystems, symlinks, or nested checkouts (they are owners of their own).
-fn find_builds(owner: &Path) -> Vec<PathBuf> {
+pub(super) fn find_builds(owner: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, on: u64, out: &mut Vec<PathBuf>) {
         let Ok(rd) = fs::read_dir(dir) else { return };
         for e in rd.flatten() {

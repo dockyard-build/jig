@@ -278,6 +278,9 @@ fn new_detached_runs_the_agent_in_its_worktree_with_prompt_and_port() {
     assert_eq!(rec["agent"], "claude");
     assert_eq!(rec["task"], "Fix the login bug");
     assert_eq!(rec["from"], "main");
+    // C5: the worktree registry says an agent made it.
+    let reg = fs::read_to_string(fx.tmp.path().join("state/worktrees.json")).unwrap();
+    assert!(reg.contains(r#""created_by": "agent:claude""#), "{reg}");
 
     wait_for(&exit_file(&v));
     let log = fs::read_to_string(v["log"].as_str().unwrap()).unwrap();

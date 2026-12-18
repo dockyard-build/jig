@@ -11,6 +11,7 @@ pub mod output;
 pub mod paths;
 pub mod plugins;
 pub mod ports;
+pub mod procs;
 pub mod providers;
 pub mod reclaim;
 pub mod state;

@@ -252,6 +252,7 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             plugins::exec(&ctx, &project, &name, &args[1..])
         }
         Commands::Provider { action } => provider::run(&ctx, action),
+        Commands::Wt { action } => wt::run(&ctx, action),
         Commands::Doctor(o) => doctor::run(&ctx, o),
         Commands::Ci { target } => gh::ci(&ctx, target),
         Commands::Env(o) => env::run(&ctx, o),
@@ -285,7 +286,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::Sync(o) => sync::sync(ctx, o),
         Commands::Pull => sync::pull(ctx),
         Commands::Branch { action } => branch::run(ctx, action),
-        Commands::Wt { action } => wt::run(ctx, action),
+        Commands::Wt { .. } => unreachable!("dispatched in run"),
         Commands::Agent { action } => agent::run(ctx, action),
         Commands::Ports(o) => ports::run(ctx, o),
         Commands::Pr(o) => gh::pr(ctx, o),

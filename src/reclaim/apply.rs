@@ -9,9 +9,10 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::json;
 
-use super::scan::{Recheck, is_output, owner_of, process_cwds};
+use super::scan::{Recheck, find_builds, is_output, owner_of, process_cwds};
 use super::{Class, Item, ItemKind, Report, activity};
 use crate::clutter::{age_days, dev, newest, one_filesystem};
+use crate::procs::{self, Proc};
 use crate::util::git_cmd;
 
 #[derive(Debug, Clone, Serialize)]
@@ -120,6 +121,7 @@ pub fn apply(report: &Report, select: &Selection, dry_run: bool) -> Result<Vec<O
         owners: owners(report),
         recheck: Recheck::new(report.idle_days),
         unchecked_ok: select.unchecked_ok,
+        stop: vec![],
     };
     let mut removed: Vec<PathBuf> = vec![];
     let mut out = vec![];
@@ -128,10 +130,13 @@ pub fn apply(report: &Report, select: &Selection, dry_run: bool) -> Result<Vec<O
         let mut freed = 0;
         let result = match ctx.refusal(i, force, &removed) {
             Some(why) => why,
+            None if dry_run && !ctx.stop.is_empty() => {
+                format!("would stop {} dev process(es) and remove", ctx.stop.len())
+            }
             None if dry_run => "would remove".into(),
             None => {
                 let before = free_bytes(&i.repo).ok();
-                let r = remove(i, force);
+                let r = stop_all(&ctx.stop, &i.path).and_then(|()| remove(i, force));
                 if let (Some(b), Ok(a)) = (before, free_bytes(&i.repo)) {
                     freed = a as i64 - b as i64;
                 }
@@ -183,6 +188,8 @@ struct Check<'a> {
     owners: Vec<PathBuf>,
     recheck: Recheck,
     unchecked_ok: bool,
+    /// Dev processes to stop before removing the worktree just checked.
+    stop: Vec<Proc>,
 }
 
 /// Is `path` a real directory (not a symlink) at its canonical path?
@@ -194,6 +201,7 @@ fn real_dir(path: &Path) -> bool {
 impl Check<'_> {
     /// Why `i` may not be removed right now (`skipped: ...`), or None.
     fn refusal(&mut self, i: &Item, force: bool, removed: &[PathBuf]) -> Option<String> {
+        self.stop.clear();
         self.why_not(i, force, removed)
             .map(|why| format!("skipped: {why}"))
     }
@@ -241,17 +249,23 @@ impl Check<'_> {
             Some((Class::Review, why)) if !force => return Some(format!("now review ({why})")),
             _ => {}
         }
-        // Listed again right before removal: a process may have started since the scan.
-        // ponytail: in-use worktrees are skipped; stopping their dev servers comes with the
-        // process module.
+        // Listed again right before removal: a process may have started since the scan. Dev
+        // tooling in it is stopped first; anything else keeps it.
         match process_cwds() {
             None if !self.unchecked_ok => {
                 Some("processes can't be listed, so it may be in use".into())
             }
-            Some(c) if c.iter().any(|c| c.starts_with(&i.path)) => {
-                Some("a running process has its cwd inside it".into())
+            Some(c) => {
+                let n = c.iter().filter(|c| c.starts_with(&i.path)).count();
+                match stoppable(&i.path, n) {
+                    Ok(v) => {
+                        self.stop = v;
+                        None
+                    }
+                    Err(why) => Some(why),
+                }
             }
-            _ => None,
+            None => None,
         }
     }
 
@@ -262,18 +276,8 @@ impl Check<'_> {
         if !self.under_root(&i.path) {
             return Some("outside the scan roots".into());
         }
-        if !real_dir(&i.path) || !i.path.starts_with(owner) || !real_dir(owner) {
-            return Some("no longer a real directory at that path".into());
-        }
-        if !is_output(owner, &i.path) {
-            return Some("git tracks it, or no longer ignores it".into());
-        }
-        let on = fs::metadata(owner).map(|m| dev(&m)).ok();
-        if on.is_none()
-            || fs::metadata(&i.path).map(|m| dev(&m)).ok() != on
-            || !one_filesystem(&i.path, on.unwrap_or_default())
-        {
-            return Some("crosses a mount".into());
+        if let Some(why) = not_output(owner, &i.path) {
+            return Some(why);
         }
         match &self.cwds {
             None if !self.unchecked_ok => {
@@ -290,6 +294,85 @@ impl Check<'_> {
         let age = newest(&i.path).max(activity(owner)).map_or(0, age_days);
         (age < self.report.idle_days).then(|| format!("touched {age}d ago, since the scan"))
     }
+}
+
+/// The `n` processes with their cwd in `dir` (from the cwd listing), if every one is dev
+/// tooling jig may stop; else why the worktree has to stay.
+fn stoppable(dir: &Path, n: usize) -> std::result::Result<Vec<Proc>, String> {
+    if n == 0 {
+        return Ok(vec![]);
+    }
+    let all = procs::snapshot();
+    let exempt =
+        procs::exempt_pids(&all).map_err(|e| format!("agent records can't be read: {e:#}"))?;
+    let inside = procs::inside(&all, dir);
+    if let Some(p) = inside
+        .iter()
+        .find(|p| !procs::is_dev_tool(p) || exempt.contains(&p.pid))
+    {
+        return Err(format!(
+            "{} (pid {}) has its cwd inside it and isn't a dev process jig may stop",
+            p.name, p.pid
+        ));
+    }
+    if inside.len() < n {
+        return Err("another user's process has its cwd inside it".into());
+    }
+    Ok(inside.into_iter().cloned().collect())
+}
+
+/// Stop `ps`, then make sure nothing has its cwd in `dir` any more.
+fn stop_all(ps: &[Proc], dir: &Path) -> Result<()> {
+    if ps.is_empty() {
+        return Ok(());
+    }
+    for p in ps {
+        procs::terminate(p, false)?;
+    }
+    if process_cwds().is_none_or(|c| c.iter().any(|c| c.starts_with(dir))) {
+        bail!("a process still has its cwd inside it after stopping its dev processes");
+    }
+    Ok(())
+}
+
+/// Why `path` is not build output of `owner` that may be deleted right now, or None.
+fn not_output(owner: &Path, path: &Path) -> Option<String> {
+    if !real_dir(path) || !path.starts_with(owner) || !real_dir(owner) {
+        return Some("no longer a real directory at that path".into());
+    }
+    if !is_output(owner, path) {
+        return Some("git tracks it, or no longer ignores it".into());
+    }
+    let on = fs::metadata(owner).map(|m| dev(&m)).ok();
+    if on.is_none()
+        || fs::metadata(path).map(|m| dev(&m)).ok() != on
+        || !one_filesystem(path, on.unwrap_or_default())
+    {
+        return Some("crosses a mount".into());
+    }
+    None
+}
+
+/// The build folders of the checkout `owner` (canonical) that are safe to delete.
+pub fn build_folders(owner: &Path) -> Vec<PathBuf> {
+    find_builds(owner)
+        .into_iter()
+        .filter(|p| not_output(owner, p).is_none())
+        .collect()
+}
+
+/// Delete one build folder of `owner` after the same checks `apply` makes.
+pub fn remove_build(owner: &Path, path: &Path) -> Result<()> {
+    if let Some(why) = not_output(owner, path) {
+        bail!("{}: {why}", path.display());
+    }
+    fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
+}
+
+/// `git worktree remove` (never `--force`) then `git worktree prune`.
+pub fn remove_worktree(repo: &Path, path: &Path) -> Result<()> {
+    git_in(repo, &["worktree", "remove", &path.to_string_lossy()])?;
+    git_in(repo, &["worktree", "prune"])
 }
 
 fn git_in(repo: &Path, args: &[&str]) -> Result<()> {

@@ -16,6 +16,8 @@ use crate::git;
 use crate::output::{Ctx, JigError};
 use crate::paths::Project;
 use crate::ports::{self, Block};
+use crate::procs::{self, Proc};
+use crate::reclaim;
 use crate::util::git as run_git;
 use crate::{brand, state, trust};
 
@@ -298,7 +300,7 @@ pub fn create_with(
         branch: p.branch.clone(),
         created_at: now_rfc3339(),
         from: p.from.clone(),
-        extra: Map::new(),
+        extra: Map::from_iter([("created_by".to_string(), Value::from("jig"))]),
     };
     state::update(STORE, |m: &mut Registry| {
         m.entry(project.trust_key())
@@ -435,6 +437,19 @@ pub fn all_entries() -> Result<Vec<(String, String, PathBuf)>> {
     Ok(r.into_iter()
         .flat_map(|(k, m)| m.into_iter().map(move |(n, w)| (k.clone(), n, w.path)))
         .collect())
+}
+
+/// Merge `fields` into the record of the worktree called `name` (e.g. who created it).
+pub fn tag(project: &Project, name: &str, fields: Map<String, Value>) -> Result<()> {
+    state::update(STORE, |m: &mut Registry| {
+        if let Some(r) = m
+            .get_mut(&project.trust_key())
+            .and_then(|r| r.get_mut(name))
+        {
+            r.extra.extend(fields);
+        }
+        Ok(())
+    })
 }
 
 /// Drop one registry entry (`sys clean`); the directory is not touched.
@@ -574,17 +589,7 @@ pub fn remove_with(
         branch: w.branch.clone(),
         branch_deleted: false,
     };
-    let base = git::base_branch(&root)?;
-    // Never delete the base branch or whatever the main worktree has checked out.
-    let main_branch = git::worktree_list(&root)?
-        .into_iter()
-        .next()
-        .and_then(|m| m.branch);
-    let merged = match &w.branch {
-        Some(b) if *b == base || Some(b) == main_branch.as_ref() => false,
-        Some(b) => git::is_merged(&root, b, &base)?,
-        None => false,
-    };
+    let merged = branch_merged(&root, &w)?;
     if dry_run {
         out.branch_deleted = merged && !keep_branch;
         return Ok(out);
@@ -596,18 +601,43 @@ pub fn remove_with(
     }
     args.push(&path);
     run_git(&args, &root)?;
+    out.branch_deleted = forget_removed(project, &root, &w, merged && !keep_branch)?;
+    Ok(out)
+}
 
-    if let Some(b) = &w.branch
-        && !keep_branch
-    {
-        if merged {
+/// Is `w`'s branch merged into the base, and neither the base nor the main checkout's branch
+/// (which are never deleted)?
+fn branch_merged(root: &Path, w: &WorktreeInfo) -> Result<bool> {
+    let base = git::base_branch(root)?;
+    let main_branch = git::worktree_list(root)?
+        .into_iter()
+        .next()
+        .and_then(|m| m.branch);
+    Ok(match &w.branch {
+        Some(b) if *b == base || Some(b) == main_branch.as_ref() => false,
+        Some(b) => git::is_merged(root, b, &base)?,
+        None => false,
+    })
+}
+
+/// After `git worktree remove`: delete the branch if asked (it must be merged), drop the
+/// registry entry and release the port block. Whether the branch was deleted.
+fn forget_removed(
+    project: &Project,
+    root: &Path,
+    w: &WorktreeInfo,
+    delete_branch: bool,
+) -> Result<bool> {
+    let mut deleted = false;
+    if let Some(b) = &w.branch {
+        if delete_branch {
             // -d, never -D: git re-checks that the branch is merged.
-            match run_git(&["branch", "-d", b], &root) {
-                Ok(_) => out.branch_deleted = true,
+            match run_git(&["branch", "-d", b], root) {
+                Ok(_) => deleted = true,
                 Err(e) => eprintln!("kept branch {b}: {e:#}"),
             }
         } else {
-            eprintln!("kept branch {b}: the base/main branch or not merged into {base}");
+            eprintln!("kept branch {b}: not merged, asked to keep it, or the base/main branch");
         }
     }
     state::update(STORE, |m: &mut Registry| {
@@ -618,6 +648,134 @@ pub fn remove_with(
     })?;
     if let Err(e) = ports::release(project, &w.name) {
         eprintln!("warning: couldn't release port block: {e:#}");
+    }
+    Ok(deleted)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Done {
+    pub name: String,
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub dry_run: bool,
+    /// Dev processes stopped (with `dry_run`: that would be).
+    pub stopped: Vec<Proc>,
+    /// Build folders deleted (or that would be).
+    pub builds: Vec<PathBuf>,
+    /// The worktree was removed (or would be).
+    pub removed: bool,
+    pub branch_deleted: bool,
+    /// Change in the volume's free bytes.
+    pub freed: i64,
+    /// What is unsaved, when the worktree was kept.
+    pub unsaved: Option<String>,
+}
+
+/// The linked worktree `name`, or the one holding the current directory.
+fn done_target(project: &Project, name: Option<&str>) -> Result<WorktreeInfo> {
+    let w = match name {
+        Some(n) => find(project, n)?,
+        None => {
+            let cwd = canon(&std::env::current_dir()?);
+            list(project)?
+                .into_iter()
+                .filter(|w| !w.main && cwd.starts_with(&w.path))
+                .max_by_key(|w| w.path.as_os_str().len())
+                .ok_or_else(|| {
+                    JigError::new("usage", "not inside a linked worktree").with_hint(format!(
+                        "name one: `{} wt done <name>` (see `{} wt ls`)",
+                        brand::BIN,
+                        brand::BIN
+                    ))
+                })?
+        }
+    };
+    if w.main {
+        return Err(JigError::new("main_worktree", "the main checkout is never done").into());
+    }
+    if !w.path.is_dir() {
+        return Err(JigError::new(
+            "worktree_missing",
+            format!("{} no longer exists", w.path.display()),
+        )
+        .with_hint(format!("`{} wt prune` forgets it", brand::BIN))
+        .into());
+    }
+    Ok(w)
+}
+
+/// `wt done`: stop the worktree's dev processes, delete its build output, then remove it (and
+/// its merged branch) if nothing in it is unsaved and its branch is merged, or `remove`.
+/// Otherwise it is kept and `unsaved` says why.
+pub fn done(project: &Project, name: Option<&str>, remove: bool, dry_run: bool) -> Result<Done> {
+    let w = done_target(project, name)?;
+    let root = canon(&main_root(project));
+    let before = reclaim::free_bytes(&w.path).ok();
+
+    // Asked for explicitly: dev processes go even under a recorded agent, but never the agents
+    // themselves or the chain that ran this.
+    let all = procs::snapshot();
+    let me = std::process::id();
+    let mut spare = procs::ancestors(&all, me);
+    spare.insert(me);
+    spare.extend(procs::recorded_agents()?);
+    let mut stopped = vec![];
+    for p in procs::inside(&all, &w.path) {
+        if procs::is_dev_tool(p) && !spare.contains(&p.pid) && procs::terminate(p, dry_run)? {
+            stopped.push(p.clone());
+        }
+    }
+
+    let builds = reclaim::build_folders(&w.path);
+    if !dry_run {
+        for b in &builds {
+            reclaim::remove_build(&w.path, b)?;
+        }
+    }
+
+    let (facts, locked) = reclaim::Recheck::new(0)
+        .facts(&root, &w.path)
+        .ok_or_else(|| JigError::new("unknown_worktree", "git no longer lists it"))?;
+    let facts = reclaim::WtFacts {
+        in_use: false,
+        active_within_idle: false,
+        ..facts
+    };
+    let (class, reason) = reclaim::classify_worktree(&facts);
+    let clean = !facts.dirty && facts.unpushed == Some(0) && facts.ignored_local.is_empty();
+    let unsaved = if locked {
+        Some("locked with `git worktree lock`".to_string())
+    } else if class == reclaim::Class::Safe || (remove && clean) {
+        None
+    } else if clean {
+        Some(format!("{reason}; pass --remove to remove it anyway"))
+    } else {
+        Some(reason)
+    };
+
+    let mut out = Done {
+        name: w.name.clone(),
+        path: w.path.clone(),
+        branch: w.branch.clone(),
+        dry_run,
+        stopped,
+        builds,
+        removed: unsaved.is_none(),
+        branch_deleted: false,
+        freed: 0,
+        unsaved,
+    };
+    if out.removed {
+        let merged = branch_merged(&root, &w)?;
+        if dry_run {
+            out.branch_deleted = merged;
+        } else {
+            reclaim::remove_worktree(&root, &w.path)?;
+            out.branch_deleted = forget_removed(project, &root, &w, merged)?;
+        }
+    }
+    if let (Some(b), Ok(a)) = (before, reclaim::free_bytes(&root)) {
+        out.freed = a as i64 - b as i64;
     }
     Ok(out)
 }

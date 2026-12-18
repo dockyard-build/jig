@@ -1,3 +1,5 @@
+use std::process::ExitCode;
+
 use anyhow::Result;
 use clap::Subcommand;
 use serde_json::{Value, json};
@@ -41,6 +43,18 @@ pub enum Action {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Finish a worktree: stop its dev processes, delete its build output, and remove it if
+    /// nothing is unsaved and its branch is merged (exit 1 and say what's unsaved otherwise)
+    Done {
+        /// Worktree name (default: the one you are in)
+        name: Option<String>,
+        /// Remove it even if its branch isn't merged (never with unsaved work)
+        #[arg(long)]
+        remove: bool,
+        /// Only show what would be done
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// cd into a worktree (needs `jig init`)
     Cd {
         /// Worktree name
@@ -58,9 +72,59 @@ fn project() -> Result<Project> {
     paths::project(&std::env::current_dir()?)
 }
 
-pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
+pub fn run(ctx: &Ctx, action: Action) -> Result<ExitCode> {
     let project = project()?;
+    if let Action::Done {
+        name,
+        remove,
+        dry_run,
+    } = action
+    {
+        let d = worktree::done(&project, name.as_deref(), remove, dry_run)?;
+        emit(ctx, &d, || done_text(&d))?;
+        return Ok(if d.unsaved.is_some() {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        });
+    }
+    run_other(ctx, project, action).map(|()| ExitCode::SUCCESS)
+}
+
+fn done_text(d: &worktree::Done) -> String {
+    let would = |s: &str| {
+        if d.dry_run {
+            format!("would {s}")
+        } else {
+            s.to_string()
+        }
+    };
+    let mut s = String::new();
+    for p in &d.stopped {
+        s += &format!("{} {} (pid {})\n", would("stop"), p.name, p.pid);
+    }
+    for b in &d.builds {
+        s += &format!("{} {}\n", would("delete"), b.display());
+    }
+    match &d.unsaved {
+        Some(why) => s += &format!("kept {}: {why}\n", d.path.display()),
+        None => {
+            s += &format!("{} {}", would("remove"), d.path.display());
+            if let (Some(b), true) = (&d.branch, d.branch_deleted) {
+                s += &format!(" and branch {b}");
+            }
+            s += "\n";
+        }
+    }
+    if !d.dry_run && d.freed > 0 {
+        s += &format!("freed {}\n", crate::util::human_bytes(d.freed as f64));
+    }
+    s
+}
+
+fn run_other(ctx: &Ctx, project: Project, action: Action) -> Result<()> {
     match action {
+        Action::Done { .. } => unreachable!("handled in run"),
         Action::New {
             name,
             from,
