@@ -195,6 +195,17 @@ fn env_name(var: &str) -> String {
     format!("{}VAR_{up}", brand::ENV_PREFIX)
 }
 
+/// Kill a captured child and everything in its process group, then reap it.
+fn kill_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    // SAFETY: plain kill(2) on the group we created for this child.
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// What a table-form op runs.
 enum Body<'a> {
     Sh(&'a str),
@@ -312,6 +323,10 @@ impl Template {
         let capture = self.captures(&req.op);
         if capture {
             cmd.stdout(Stdio::piped());
+            // Own process group, so a timeout can kill grandchildren too. Only captured
+            // (non-interactive) ops: streamed ops keep sharing the terminal's Ctrl-C.
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         }
         let spawn_err = |e: std::io::Error| match e.kind() {
             ErrorKind::NotFound => JigError::new(
@@ -346,8 +361,7 @@ impl Template {
         let out = match got {
             Some(Ok(out)) if out.len() as u64 <= MAX_CAPTURE => out,
             other => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_group(&mut child);
                 return match other {
                     Some(Err(e)) => Err(e.into()),
                     Some(Ok(_)) => Err(anyhow!(
@@ -363,7 +377,20 @@ impl Template {
                 };
             }
         };
-        let status = child.wait()?;
+        let status = loop {
+            if let Some(st) = child.try_wait()? {
+                break st;
+            }
+            if req.context.deadline.is_some_and(|d| Instant::now() >= d) {
+                kill_group(&mut child);
+                return Err(JigError::new(
+                    "provider_timeout",
+                    format!("{} did not finish in time", self.what(&req.op)),
+                )
+                .into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         Ok(json!({
             "exit_code": status.code(),
             "stdout": String::from_utf8_lossy(&out),
