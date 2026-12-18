@@ -1,6 +1,7 @@
 //! The output contract: data on stdout, everything else on stderr, one JSON document under --json.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fmt;
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -29,8 +30,33 @@ impl Ctx {
     }
 }
 
+thread_local! {
+    /// Set while [`capture`] runs: `emit` stores its value here instead of printing.
+    static SINK: RefCell<Option<Option<serde_json::Value>>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with this thread's `emit` calls captured instead of printed (for in-process callers
+/// such as `jig mcp`); returns `f`'s result and the last value emitted.
+pub fn capture<R>(f: impl FnOnce() -> R) -> (R, Option<serde_json::Value>) {
+    SINK.with(|s| *s.borrow_mut() = Some(None));
+    let r = f();
+    (r, SINK.with(|s| s.borrow_mut().take().flatten()))
+}
+
 /// Print `value` as pretty JSON when `ctx.json`, else the human rendering, on stdout.
 pub fn emit<T: Serialize>(ctx: &Ctx, value: &T, human: impl FnOnce() -> String) -> Result<()> {
+    let captured = SINK.with(|s| -> Result<bool> {
+        Ok(match s.borrow_mut().as_mut() {
+            Some(slot) => {
+                *slot = Some(serde_json::to_value(value)?);
+                true
+            }
+            None => false,
+        })
+    })?;
+    if captured {
+        return Ok(());
+    }
     if ctx.json {
         println!("{}", serde_json::to_string_pretty(value)?);
     } else {

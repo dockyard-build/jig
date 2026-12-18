@@ -57,6 +57,12 @@
         }
       }
     },
+    "mcp": {
+      "type": "object",
+      "properties": {
+        "allow_writes": { "type": "boolean", "description": "Let `jig mcp` offer the write tools save, wt_new and agent_new (default false). Global file only." }
+      }
+    },
     "agent": {
       "type": "object",
       "properties": {

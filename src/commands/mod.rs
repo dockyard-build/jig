@@ -8,6 +8,7 @@ pub mod doctor;
 pub mod env;
 pub mod gh;
 pub mod install;
+pub mod mcp;
 pub mod open;
 pub mod perf;
 pub mod plugin;

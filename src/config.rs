@@ -82,6 +82,7 @@ fn is_local_only(key: &str) -> bool {
             | "sys.stale_days"
             | "templates.sources"
             | "secrets.dotenv-file.path"
+            | "mcp.allow_writes"
     ) || key.starts_with("templates.sources.")
         || key.rsplit('.').next() == Some("cmd")
 }
@@ -464,6 +465,7 @@ mod tests {
         assert!(is_local_only("sys.scan_roots") && is_local_only("sys.stale_days"));
         assert!(is_local_only("templates.sources") && is_local_only("templates.sources.web"));
         assert!(is_local_only("ports.base") && is_local_only("ports.block_size"));
+        assert!(is_local_only("mcp.allow_writes"));
         assert_eq!(env_name("deploy.provider"), "JIG_DEPLOY_PROVIDER");
     }
 }

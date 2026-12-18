@@ -8,7 +8,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 
 use crate::commands::{
-    agent, branch, clean, clone, config, deploy, doctor, env, gh, install, open, perf, plugin,
+    agent, branch, clean, clone, config, deploy, doctor, env, gh, install, mcp, open, perf, plugin,
     ports, provider, save, shell, start, status, sync, sys, tasks, trust, wt,
 };
 
@@ -193,6 +193,18 @@ pub enum Commands {
         target: Option<String>,
     },
 
+    /// Serve jig's commands to MCP clients over stdio
+    ///
+    /// Tools: status, wt_ls, agent_ls, ports, doctor, sys (read-only). With
+    /// `mcp.allow_writes = true` in the global config, also save, wt_new and agent_new; they
+    /// never trust a repo or confirm on your behalf.
+    ///
+    /// Register it with an MCP client as a stdio server:
+    ///
+    ///   {"command": "jig", "args": ["mcp"]}
+    #[command(verbatim_doc_comment)]
+    Mcp,
+
     /// A plugin: `jig <name> [args]` runs the `jig-<name>` executable
     #[command(external_subcommand)]
     External(Vec<OsString>),
@@ -262,6 +274,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
         Commands::Ports(o) => ports::run(ctx, o),
         Commands::Pr(o) => gh::pr(ctx, o),
         Commands::Prs => gh::prs(ctx),
+        Commands::Mcp => mcp::run(ctx),
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, crate::brand::BIN, &mut std::io::stdout());

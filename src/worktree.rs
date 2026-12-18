@@ -319,14 +319,25 @@ pub fn create_with(
         p.setup
     };
     for argv in &cmds {
-        run_setup(&p.dir, name, argv, &port_env)?;
+        run_setup(ctx, &p.dir, name, argv, &port_env)?;
     }
     Ok(rec)
 }
 
-fn run_setup(dir: &Path, name: &str, argv: &[String], env: &[(String, String)]) -> Result<()> {
+fn run_setup(
+    ctx: &Ctx,
+    dir: &Path,
+    name: &str,
+    argv: &[String],
+    env: &[(String, String)],
+) -> Result<()> {
     eprintln!("$ {}", shlex::try_join(argv.iter().map(String::as_str))?);
-    let why = match Command::new(&argv[0])
+    let mut cmd = Command::new(&argv[0]);
+    // Non-interactive: our stdin may be a protocol channel (`jig mcp`), never the child's.
+    if !ctx.interactive {
+        cmd.stdin(Stdio::null());
+    }
+    let why = match cmd
         .args(&argv[1..])
         .current_dir(dir)
         .envs(env.iter().map(|(k, v)| (k, v)))

@@ -149,6 +149,11 @@ pub fn confirm(commands: &[String], input: &mut impl BufRead) -> Result<bool> {
 
 /// Gate for anything that runs project-defined commands.
 pub fn require(ctx: &Ctx, project: &Project) -> Result<()> {
+    // Never touch stdin unless asking: under `jig mcp` it is the protocol channel, and its
+    // reader holds the stdin lock.
+    if !ctx.interactive {
+        return require_with(ctx, project, &mut std::io::empty());
+    }
     require_with(ctx, project, &mut std::io::stdin().lock())
 }
 
