@@ -443,6 +443,14 @@ fn select(steps: Vec<Step>, only: &[String]) -> Result<Vec<Step>> {
         .collect())
 }
 
+/// The project's check commands as shell-quoted lines, run nothing.
+pub fn check_lines(ctx: &Ctx, project: &Project) -> Result<Vec<String>> {
+    Ok(plan(ctx, project, Task::Check)?
+        .iter()
+        .map(|s| shlex::try_join(s.argv.iter().map(String::as_str)).unwrap_or_default())
+        .collect())
+}
+
 /// Run the project's checks in `project.root`, all of them even after a failure.
 pub fn check(ctx: &Ctx, project: &Project, only: &[String]) -> Result<Report> {
     let mut steps = select(plan(ctx, project, Task::Check)?, only)?;

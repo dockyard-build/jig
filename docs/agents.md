@@ -35,6 +35,12 @@ Logs: `jig agent logs <name> [-f] [-n 200]`. They live under `~/.local/state/jig
 
 `working`, `waiting`, `done` or `failed`. A provider may report its own; otherwise jig decides: the process is gone, so `done` if it exited 0 and `failed` otherwise; a supervised agent whose log has been quiet for `agent.idle_minutes` (default 5) is `waiting`; anything else is `working`.
 
+## Reviewing
+
+`jig agent review <name>` shows the diff since the agent started and runs the project's checks in its worktree. If the agent changed a file that decides what those checks run (`package.json`, `Makefile`, `GNUmakefile`, `makefile`, `Cargo.toml`, `go.mod` or `jig.toml`), the checks don't run on their own: at a terminal you see the commands and confirm; without one (or under `--json`) they are skipped unless you pass `--check`.
+
+`agent stop`, `pr`, `merge` and `rm` take `--dry-run`. `agent pr` targets the local branch the agent started from (`origin/main` → `main`), else the repo's default branch.
+
 ## Stopping
 
 `jig agent stop <name>` kills the tmux session, or signals the process group (SIGTERM, then SIGKILL after about three seconds). The worktree and branch stay, so you can still review or continue.

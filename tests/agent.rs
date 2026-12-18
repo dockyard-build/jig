@@ -767,6 +767,44 @@ fn review_runs_check_in_the_agent_worktree() {
 }
 
 #[test]
+fn review_skips_checks_when_the_agent_changed_build_files_unless_asked() {
+    let fx = Fx::new(None);
+    let log = fx.tmp.path().join("cargo.log");
+    script(
+        &fx.bin.join("cargo"),
+        &format!("echo \"$*\" >> \"{}\"", log.display()),
+    );
+    fs::write(fx.repo.join("Cargo.toml"), "").unwrap();
+    git(&fx.repo, &["add", "."]);
+    git(&fx.repo, &["commit", "-qm", "cargo"]);
+    let v = fx.ok(&["agent", "new", "feat"]);
+    wait_for(&exit_file(&v));
+    let wt = PathBuf::from(v["worktree"].as_str().unwrap());
+    fs::write(wt.join("Cargo.toml"), "[package]\n").unwrap();
+    git(&wt, &["commit", "-qam", "agent edits the build"]);
+    let ran = || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.starts_with("fetch"))
+            .count()
+    };
+    let out = fx
+        .jig()
+        .args(["--json", "agent", "review", "feat"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(r["check"].is_null(), "{r}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("build files changed"));
+    assert_eq!(ran(), 0);
+    let r = fx.ok(&["agent", "review", "feat", "--check"]);
+    assert_eq!(r["check"]["ok"], true);
+    assert_eq!(ran(), 2);
+}
+
+#[test]
 fn review_skips_an_untrusted_check_but_still_succeeds() {
     let fx = Fx::new(Some("check = \"echo hi\"\n"));
     let v = fx.ok(&["agent", "new", "feat"]);

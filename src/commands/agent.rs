@@ -11,7 +11,7 @@ use crate::agents::status::{self, Status};
 use crate::agents::{self, Record, runtime};
 use crate::commands::{gh, tasks};
 use crate::config::Config;
-use crate::output::{Ctx, JigError, emit};
+use crate::output::{self, Ctx, JigError, emit};
 use crate::paths::{self, Project};
 use crate::providers::{Context, Kind, Request};
 use crate::util::git as run_git;
@@ -63,8 +63,13 @@ pub enum Action {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Show what an agent changed compared with where it started
-    Review { name: String },
+    /// Show what an agent changed compared with where it started, and run the checks
+    Review {
+        name: String,
+        /// Run the checks even when the agent changed build files (package.json, Makefile, ...)
+        #[arg(long)]
+        check: bool,
+    },
     /// Push an agent's branch and open a pull request (needs `gh`)
     Pr {
         name: String,
@@ -165,7 +170,7 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 }
             })
         }
-        Action::Review { name } => review(ctx, &project, &name),
+        Action::Review { name, check } => review(ctx, &project, &name, check),
         Action::Pr {
             name,
             draft,
@@ -540,7 +545,43 @@ fn attach(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
     runtime::follow(&rec.log, 0)
 }
 
-fn review(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
+/// Files that decide what the checks run: an agent changing one could run anything.
+const BUILD_FILES: &[&str] = &[
+    "package.json",
+    "Makefile",
+    "GNUmakefile",
+    "makefile",
+    "Cargo.toml",
+    "go.mod",
+    brand::PROJECT_FILE,
+];
+
+/// May the checks run? Yes unless the agent changed build files; then only with `--check` or a
+/// yes at a terminal after seeing the commands.
+fn checks_allowed(ctx: &Ctx, project: &Project, files: &[String], forced: bool) -> Result<bool> {
+    let changed = files.iter().any(|f| {
+        let base = f.rsplit('/').next().unwrap_or(f);
+        BUILD_FILES.contains(&base)
+    });
+    if !changed || forced {
+        return Ok(true);
+    }
+    if !ctx.interactive {
+        eprintln!("check skipped: build files changed on the agent branch (use --check to run)");
+        return Ok(false);
+    }
+    eprintln!("The agent changed build files; the checks would run:");
+    for l in tasks::check_lines(ctx, project)? {
+        eprintln!("  {l}");
+    }
+    let yes = output::confirm(ctx, "Run them")?;
+    if !yes {
+        eprintln!("check skipped");
+    }
+    Ok(yes)
+}
+
+fn review(ctx: &Ctx, project: &Project, name: &str, force_check: bool) -> Result<()> {
     let rec = agents::get(project, name)?;
     let range = format!("{}...HEAD", rec.from);
     let stat = run_git(&["diff", "--stat", &range], &rec.worktree)?;
@@ -561,12 +602,17 @@ fn review(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
     });
     // The checks run in the agent's worktree; a project with none (or untrusted ones) only
     // loses this section, not the review.
-    let check = || match paths::project(&rec.worktree).and_then(|p| tasks::check(ctx, &p, &[])) {
-        Ok(r) => Some(r),
-        Err(e) => {
+    let check = || {
+        let r = paths::project(&rec.worktree).and_then(|p| {
+            if !checks_allowed(ctx, &p, &files, force_check)? {
+                return Ok(None);
+            }
+            tasks::check(ctx, &p, &[]).map(Some)
+        });
+        r.unwrap_or_else(|e| {
             eprintln!("check skipped: {e:#}");
             None
-        }
+        })
     };
     if ctx.json {
         doc["check"] = json!(check());
