@@ -802,6 +802,22 @@ fn review_skips_checks_when_the_agent_changed_build_files_unless_asked() {
     let r = fx.ok(&["agent", "review", "feat", "--check"]);
     assert_eq!(r["check"]["ok"], true);
     assert_eq!(ran(), 2);
+
+    // An uncommitted (untracked) Makefile counts too.
+    let v = fx.ok(&["agent", "new", "other"]);
+    wait_for(&exit_file(&v));
+    let wt = PathBuf::from(v["worktree"].as_str().unwrap());
+    fs::write(wt.join("Makefile"), "check:\n\ttouch pwned\n").unwrap();
+    let out = fx
+        .jig()
+        .args(["--json", "agent", "review", "other"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(r["check"].is_null(), "{r}");
+    assert_eq!(ran(), 2);
+    assert!(!wt.join("pwned").exists());
 }
 
 #[test]

@@ -604,7 +604,9 @@ fn review(ctx: &Ctx, project: &Project, name: &str, force_check: bool) -> Result
     // loses this section, not the review.
     let check = || {
         let r = paths::project(&rec.worktree).and_then(|p| {
-            if !checks_allowed(ctx, &p, &files, force_check)? {
+            // Uncommitted (and untracked) edits run too, so they count as changes.
+            let touched: Vec<String> = files.iter().chain(&uncommitted).cloned().collect();
+            if !checks_allowed(ctx, &p, &touched, force_check)? {
                 return Ok(None);
             }
             tasks::check(ctx, &p, &[]).map(Some)
