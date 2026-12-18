@@ -313,6 +313,8 @@ fn provider_ls_shows_origins() {
     assert_eq!(find("echo")["ops"], serde_json::json!(["deploy", "status"]));
 }
 
+// The skeleton is a shell script.
+#[cfg(unix)]
 #[test]
 fn provider_new_sh_skeleton_works() {
     let d = tempfile::tempdir().unwrap();

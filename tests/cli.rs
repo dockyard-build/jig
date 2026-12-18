@@ -121,13 +121,8 @@ fn clean_refuses_outside_a_repo_and_spares_tracked_and_implausible_dirs() {
         .unwrap()
         .iter()
         .map(|i| {
-            i["path"]
-                .as_str()
-                .unwrap()
-                .rsplit('/')
-                .next()
-                .unwrap()
-                .to_string()
+            let p = std::path::Path::new(i["path"].as_str().unwrap());
+            p.file_name().unwrap().to_string_lossy().into_owned()
         })
         .collect();
     // dist is tracked, target has no Cargo.toml beside it. Order follows the directory listing.
@@ -227,6 +222,6 @@ fn clone_emits_the_dir_under_json() {
         String::from_utf8_lossy(&out.stderr)
     );
     let v = json_of(&out);
-    assert!(v["dir"].as_str().unwrap().ends_with("/copy"));
+    assert!(std::path::Path::new(v["dir"].as_str().unwrap()).ends_with("copy"));
     assert!(d.path().join("copy/a.txt").exists());
 }

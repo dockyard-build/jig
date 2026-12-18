@@ -516,6 +516,7 @@ pub fn candidates(
 }
 
 /// Is `p` still that process (same pid and start time, not a zombie)?
+#[cfg(unix)]
 fn alive_as(p: &Proc) -> bool {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
     let pid = Pid::from_u32(p.pid);

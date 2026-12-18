@@ -114,6 +114,7 @@ fn builtin_names_win() {
         .stdout(predicate::str::contains("config").not());
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn make_exec(p: &Path) {
     #[cfg(unix)]
     std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
