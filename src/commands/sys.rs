@@ -52,18 +52,24 @@ pub enum KindArg {
     NodeModules,
     Target,
     Next,
+    Dist,
+    Turbo,
+    VercelOutput,
     Worktrees,
     Agents,
 }
 
 impl KindArg {
-    /// The build folder name this kind selects.
+    /// The build kind this selects, as [`build_kind`] names it.
     fn build(self) -> Option<&'static str> {
         match self {
             KindArg::NodeModules => Some("node_modules"),
             KindArg::Target => Some("target"),
-            KindArg::Next => Some(".next"),
-            _ => None,
+            KindArg::Next => Some("next"),
+            KindArg::Dist => Some("dist"),
+            KindArg::Turbo => Some("turbo"),
+            KindArg::VercelOutput => Some("vercel-output"),
+            KindArg::Worktrees | KindArg::Agents => None,
         }
     }
 }
@@ -338,11 +344,15 @@ fn dead_agents() -> Result<Vec<DeadAgent>> {
 
 // ---- sys ----
 
-/// Build output under the scan roots, from the reclaim engine.
-fn scan_for(s: &Settings) -> Result<Report> {
+/// How long the overview (and `--watch`, and the MCP tool) may spend sizing build output.
+const OVERVIEW_BUDGET: Duration = Duration::from_secs(5);
+
+/// Build output under the scan roots, from the reclaim engine; `budget` caps sizing time.
+fn scan_for(s: &Settings, budget: Option<Duration>) -> Result<Report> {
     let opts = ScanOpts {
         depth: s.depth,
         only: Some(Only::Builds),
+        budget,
     };
     reclaim::scan(&s.roots, s.stale_days, &opts)
 }
@@ -355,13 +365,15 @@ fn clutter(r: &Report) -> Vec<&Item> {
         .collect()
 }
 
-/// `node_modules`, `target`, `.next`, `.vercel/output`, ...
-fn build_name(p: &Path) -> String {
-    let name = p.file_name().unwrap_or_default().to_string_lossy();
-    if name == "output" {
-        ".vercel/output".into()
-    } else {
-        name.into_owned()
+/// A build folder's kind, named as `sys clean --kind` takes it.
+fn build_kind(p: &Path) -> &'static str {
+    match p.file_name().and_then(|n| n.to_str()).unwrap_or("") {
+        "node_modules" => "node_modules",
+        "target" => "target",
+        ".next" => "next",
+        "dist" => "dist",
+        ".turbo" => "turbo",
+        _ => "vercel-output", // .vercel/output, the only other build folder
     }
 }
 
@@ -369,7 +381,7 @@ fn clutter_json(r: &Report) -> Vec<Value> {
     clutter(r)
         .into_iter()
         .map(|i| {
-            json!({"path": i.path, "kind": build_name(&i.path), "size": i.size,
+            json!({"path": i.path, "kind": build_kind(&i.path), "size": i.size,
                 "reclaimable": i.reclaimable, "age_days": i.age_days})
         })
         .collect()
@@ -444,6 +456,9 @@ fn clutter_summary(r: &Report) -> String {
     let c = clutter(r);
     let total: u64 = c.iter().map(|i| i.reclaimable).sum();
     let mut s = format!("{} stale dir(s), {}", c.len(), human_bytes(total as f64));
+    if r.partial {
+        s.push_str(" (sizes partial: the scan hit its time budget)");
+    }
     for n in &r.notes {
         let _ = write!(s, " (note: {n})");
     }
@@ -477,7 +492,7 @@ fn render(
             "  {:>10}  {:>4}d  {:<14} {}{}",
             human_bytes(i.reclaimable as f64),
             i.age_days,
-            build_name(&i.path),
+            build_kind(&i.path),
             printable(&i.path.display().to_string()),
             if i.shared { "  (shared)" } else { "" }
         );
@@ -527,14 +542,14 @@ pub fn run(ctx: &Ctx, opts: Opts) -> Result<()> {
         Some(Action::Clean { dry_run, kind }) => clean(ctx, &s, dry_run, kind),
         None if opts.watch => watch(ctx, &s),
         None => {
-            let scan = scan_for(&s)?;
+            let scan = scan_for(&s, Some(OVERVIEW_BUDGET))?;
             let machine = Live::new().machine();
             let docker = docker();
             let (orphans, dead) = (orphan_worktrees()?, dead_agents()?);
             let doc = json!({
                 "disks": machine.disks, "memory": machine.memory, "cpu": machine.cpu,
                 "top_cpu": machine.top_cpu, "top_memory": machine.top_memory,
-                "clutter": { "items": clutter_json(&scan), "roots": scan.roots },
+                "clutter": { "items": clutter_json(&scan), "partial": scan.partial, "roots": scan.roots },
                 "docker": docker, "orphan_worktrees": orphans, "dead_agents": dead,
             });
             emit(ctx, &doc, || {
@@ -556,7 +571,7 @@ fn watch(ctx: &Ctx, s: &Settings) -> Result<()> {
             .into());
     }
     eprintln!("scanning for dev clutter...");
-    let scan = scan_for(s)?;
+    let scan = scan_for(s, Some(OVERVIEW_BUDGET))?;
     let summary = clutter_summary(&scan);
     let mut live = Live::new();
     // try_init enables raw mode + alternate screen and installs a panic hook that restores the
@@ -652,7 +667,7 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
     let want = |k: KindArg| kind.is_none_or(|w| w == k);
     let builds = kind.is_none_or(|k| k.build().is_some());
     let scan = if builds {
-        scan_for(s)?
+        scan_for(s, None)?
     } else {
         Report {
             roots: vec![],
@@ -660,6 +675,7 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
             repos: 0,
             seconds: 0,
             in_use_checked: true,
+            partial: false,
             items: vec![],
             findings: vec![],
             notes: vec![],
@@ -673,7 +689,7 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
                 && i.class == Class::Safe
                 && kind
                     .and_then(KindArg::build)
-                    .is_none_or(|b| build_name(&i.path) == b)
+                    .is_none_or(|b| build_kind(&i.path) == b)
         })
         .collect();
     let orphans = if want(KindArg::Worktrees) {
@@ -741,7 +757,7 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
             .iter()
             .map(|&n| {
                 let i = &scan.items[n];
-                json!({"kind": build_name(&i.path), "path": i.path, "bytes": i.reclaimable})
+                json!({"kind": build_kind(&i.path), "path": i.path, "bytes": i.reclaimable})
             })
             .collect();
         let doc = json!({
@@ -759,7 +775,13 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
         return Err(cancelled());
     }
 
-    let (mut removed, mut skipped, mut freed) = (vec![], vec![], 0u64);
+    let (mut removed, mut skipped, mut estimate) = (vec![], vec![], 0u64);
+    // Freed space is the real change in free bytes on the scanned volume (or the state dir's).
+    let vol = match scan.roots.first() {
+        Some(r) => r.clone(),
+        None => paths::state_dir()?,
+    };
+    let before = reclaim::free_bytes(&vol).ok();
     if !picked.is_empty() {
         let sel = Selection {
             pick: Pick::Indices(picked),
@@ -768,9 +790,9 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
         };
         for o in reclaim::apply(&scan, &sel, false)? {
             if o.result == "removed" {
-                freed += o.estimate;
+                estimate += o.estimate;
                 removed.push(
-                    json!({"kind": build_name(&o.path), "path": o.path, "bytes": o.estimate}),
+                    json!({"kind": build_kind(&o.path), "path": o.path, "bytes": o.estimate}),
                 );
             } else {
                 skipped.push(json!({"path": o.path, "reason": o.result}));
@@ -824,13 +846,17 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
         for f in files {
             let _ = std::fs::remove_file(f);
         }
-        freed += bytes;
+        estimate += bytes;
         removed
             .push(json!({"kind": "agents", "project": a.project, "name": a.name, "bytes": bytes}));
     }
+    let freed = match (before, reclaim::free_bytes(&vol).ok()) {
+        (Some(b), Some(a)) => a as i64 - b as i64,
+        _ => 0,
+    };
     emit(
         ctx,
-        &json!({ "removed": removed, "freed_bytes": freed, "skipped": skipped }),
+        &json!({ "removed": removed, "freed_bytes": freed, "estimate": estimate, "skipped": skipped }),
         || {
             for s in &skipped {
                 eprintln!(
@@ -840,9 +866,10 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
                 );
             }
             format!(
-                "removed {} item(s), freed {}\n",
+                "removed {} item(s), freed {} on disk (estimated {})\n",
                 removed.len(),
-                human_bytes(freed as f64)
+                human_bytes(freed as f64),
+                human_bytes(estimate as f64)
             )
         },
     )

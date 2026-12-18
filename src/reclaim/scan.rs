@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -578,13 +578,36 @@ pub(super) fn is_output(owner: &Path, path: &Path) -> bool {
     git_succeeds(owner, &["check-ignore", "-q", "--", &rel.to_string_lossy()])
 }
 
-fn du(path: &Path) -> u64 {
-    stdout_within(
-        Command::new("du").arg("-sk").arg(path),
-        Duration::from_secs(600),
-    )
-    .and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok())
-    .map_or(0, |k| k * 1024)
+/// Time left before `deadline` (None: no deadline), or None once it has passed.
+fn left(deadline: Option<Instant>) -> Option<Duration> {
+    match deadline {
+        None => Some(Duration::from_secs(600)),
+        Some(d) => d
+            .checked_duration_since(Instant::now())
+            .filter(|l| !l.is_zero())
+            .map(|l| l.min(Duration::from_secs(600))),
+    }
+}
+
+/// `du -sk` bytes; 0 (and `partial` set) when the deadline passes first.
+fn du(path: &Path, deadline: Option<Instant>, partial: &AtomicBool) -> u64 {
+    let Some(limit) = left(deadline) else {
+        partial.store(true, Ordering::Relaxed);
+        return 0;
+    };
+    match stdout_within(Command::new("du").arg("-sk").arg(path), limit) {
+        Some(s) => s
+            .split_whitespace()
+            .next()
+            .and_then(|k| k.parse::<u64>().ok())
+            .map_or(0, |k| k * 1024),
+        None => {
+            if deadline.is_some() {
+                partial.store(true, Ordering::Relaxed);
+            }
+            0
+        }
+    }
 }
 
 /// The deepest of `owners` (sorted longest first) holding `p`.
@@ -596,6 +619,8 @@ pub(super) fn owner_of<'a>(p: &Path, owners: &'a [PathBuf]) -> Option<&'a PathBu
 /// Read-only: git runs without optional locks and nothing is written.
 pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report> {
     let t0 = Instant::now();
+    let deadline = opts.budget.map(|b| t0 + b);
+    let partial = AtomicBool::new(false);
     let roots = usable_roots(roots);
     let repos = find_repos(&roots, opts.depth);
     let mut notes = vec![];
@@ -710,9 +735,9 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
     .into_iter()
     .flatten()
     .collect();
-    let build_sizes = par_map(&builds, |(_, b)| du(b));
+    let build_sizes = par_map(&builds, |(_, b)| du(b, deadline, &partial));
     let wt_sizes = if want_wts {
-        par_map(&linked, |(_, e)| du(&e.path))
+        par_map(&linked, |(_, e)| du(&e.path, deadline, &partial))
     } else {
         vec![0; linked.len()]
     };
@@ -747,6 +772,10 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
         })
         .collect();
     for ((r, i), frac) in pairs.iter().zip(par_map(&pairs, |&(r, i)| {
+        if left(deadline).is_none() {
+            partial.store(true, Ordering::Relaxed);
+            return None; // unverified: stays presumed shared
+        }
         shared_fraction(&builds[r].1, &builds[i].1)
     })) {
         if let Some(f) = frac
@@ -859,6 +888,7 @@ pub fn scan(roots: &[PathBuf], idle_days: u64, opts: &ScanOpts) -> Result<Report
         repos: repos.len(),
         seconds: t0.elapsed().as_secs(),
         in_use_checked,
+        partial: partial.into_inner(),
         items,
         findings,
         notes,

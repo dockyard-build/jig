@@ -80,6 +80,7 @@ impl Fx {
             .env("JIG_STATE_DIR", self.state())
             .env("JIG_CONFIG", self.tmp.path().join("config.toml"))
             .env("JIG_DATA_DIR", self.tmp.path().join("data"))
+            .env("JIG_FAKE_FREE_BYTES", "1000000")
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.tmp.path().join("bin").display()),
@@ -169,7 +170,8 @@ fn clean_removes_only_scanned_stale_dirs() {
     let bytes = fx.json(&["sys", "clean", "--dry-run"])["bytes"].clone();
     assert!(bytes.as_u64().unwrap() > 0);
     let v = fx.json(&["sys", "clean", "--yes"]);
-    assert_eq!(v["freed_bytes"], bytes);
+    assert_eq!(v["estimate"], bytes);
+    assert_eq!(v["freed_bytes"], 0); // free space (faked) did not change
     assert!(!rust.exists());
     for keep in [
         "b/node_modules",
@@ -296,4 +298,38 @@ fn sys_clean_uses_reclaim_engine() {
         log.contains("a/node_modules") && log.contains("\"removed\""),
         "{log}"
     );
+}
+
+#[test]
+fn sys_clean_reports_the_measured_free_space_change() {
+    let fx = Fx::new();
+    fx.clutter();
+    // Free bytes before the run, before the item, after the item, after the run.
+    let out = fx
+        .jig()
+        .env("JIG_FAKE_FREE_BYTES", "1000,1000,5000")
+        .args(["--json", "sys", "clean", "--yes", "--kind", "target"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["freed_bytes"], 4000, "{v}");
+    assert!(v["estimate"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn sys_overview_stays_within_its_budget() {
+    let fx = Fx::new();
+    fx.clutter();
+    let du = fx.tmp.path().join("bin/du");
+    fs::write(&du, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    fs::set_permissions(&du, fs::Permissions::from_mode(0o755)).unwrap();
+    let t = std::time::Instant::now();
+    let v = fx.json(&["sys"]);
+    assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+    assert_eq!(v["clutter"]["partial"], true, "{v}");
 }

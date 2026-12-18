@@ -625,15 +625,90 @@ fn forced_worktree_is_refused_when_in_use_is_unknown() {
     let fx = Fx::new();
     let repo = fx.repo("app", true, &[]);
     let wt = fx.wt(&repo, "merged");
+    fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
+    fs::write(repo.join("node_modules/pkg/a.js"), "x").unwrap();
+    old_tree(&repo.join("node_modules"));
     fx.idle(&repo);
     fx.fake("lsof", "exit 1");
-    let v = fx.run(&["--apply", "--force", wt.to_str().unwrap()]);
+    let nm = repo.join("node_modules");
+    let v = fx.run(&[
+        "--apply",
+        "--force",
+        wt.to_str().unwrap(),
+        "--force",
+        nm.to_str().unwrap(),
+    ]);
+    // Without a terminal to confirm on, neither a worktree nor a build folder goes.
+    for p in [&wt, &nm] {
+        let a = action(&v, p);
+        assert!(
+            a["result"].as_str().unwrap().starts_with("skipped"),
+            "{a:#}"
+        );
+        assert!(p.exists());
+    }
+}
+
+#[test]
+fn worktree_dirtied_after_the_scan_is_refused_and_logged() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let wt = fx.wt(&repo, "merged");
+    fx.idle(&repo);
+    // lsof runs once in the scan, then again when apply starts: dirty the worktree in between.
+    let count = fx.base().join("lsof-calls");
+    fx.fake(
+        "lsof",
+        &format!(
+            "n=$(cat '{c}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{c}'\n\
+             [ \"$n\" = 2 ] && echo late > '{w}/late.txt'\n{HEALTHY_LSOF}",
+            c = count.display(),
+            w = wt.display()
+        ),
+    );
+    let v = fx.run(&["--apply"]);
     let a = action(&v, &wt);
     assert!(
-        a["result"].as_str().unwrap().starts_with("skipped"),
+        a["result"]
+            .as_str()
+            .unwrap()
+            .starts_with("skipped: now review"),
         "{a:#}"
     );
-    assert!(wt.exists());
+    assert!(wt.join("late.txt").exists());
+    let log = fs::read_to_string(fx.base().join("state/reclaim.log")).unwrap();
+    assert!(log.contains("now review"), "{log}");
+}
+
+#[test]
+fn worktree_outside_the_roots_needs_force() {
+    let fx = Fx::new();
+    let repo = fx.repo("app", true, &[]);
+    let outside = fx.base().join("elsewhere");
+    fx.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt-out",
+            outside.to_str().unwrap(),
+        ],
+    );
+    fx.idle(&repo);
+    let v = fx.run(&["--apply"]);
+    let a = action(&v, &outside);
+    assert!(
+        a["result"]
+            .as_str()
+            .unwrap()
+            .contains("outside the scan roots"),
+        "{a:#}"
+    );
+    assert!(outside.exists());
+    let v = fx.run(&["--apply", "--force", outside.to_str().unwrap()]);
+    assert_eq!(action(&v, &outside)["result"], "removed", "{v:#}");
 }
 
 #[test]

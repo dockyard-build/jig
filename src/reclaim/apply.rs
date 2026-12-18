@@ -38,18 +38,22 @@ pub struct Selection {
     /// Review items the user named with `--force` (canonical paths): only these may be removed
     /// although they are not safe, and only they get `git worktree remove --force`.
     pub forced: Vec<PathBuf>,
-    /// The user confirmed on a terminal that worktrees may go although processes can't be listed.
+    /// The user confirmed on a terminal that items may go although processes can't be listed.
     pub unchecked_ok: bool,
 }
 
 /// Free bytes for an unprivileged user on the volume holding `path`.
 pub fn free_bytes(path: &Path) -> Result<u64> {
+    // Test seam: `N` always, or `A,B,C` for successive calls (the last one repeats).
     #[cfg(debug_assertions)]
-    if let Some(n) = std::env::var("JIG_FAKE_FREE_BYTES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-    {
-        return Ok(n);
+    if let Ok(v) = std::env::var("JIG_FAKE_FREE_BYTES") {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let vals: Vec<&str> = v.split(',').collect();
+        return vals[n.min(vals.len() - 1)]
+            .trim()
+            .parse()
+            .with_context(|| format!("JIG_FAKE_FREE_BYTES={v}"));
     }
     statvfs_free(path)
 }
@@ -195,6 +199,9 @@ impl Check<'_> {
     }
 
     fn why_not(&mut self, i: &Item, force: bool, removed: &[PathBuf]) -> Option<String> {
+        if i.kind == ItemKind::Build && removed.iter().any(|w| i.path.starts_with(w)) {
+            return Some("removed with its worktree".into());
+        }
         match i.class {
             Class::Keep => return Some(format!("keep ({})", i.reason)),
             Class::Review if !force => {
@@ -213,39 +220,47 @@ impl Check<'_> {
                 .is_ok()
                 .then(|| "the directory is back".into()),
             ItemKind::Worktree => self.worktree(i, force),
-            ItemKind::Build => self.build(i, force, removed),
+            ItemKind::Build => self.build(i),
         }
+    }
+
+    fn under_root(&self, p: &Path) -> bool {
+        self.report.roots.iter().any(|r| p.starts_with(r))
     }
 
     fn worktree(&mut self, i: &Item, force: bool) -> Option<String> {
         if !real_dir(&i.path) {
             return Some("no longer a real directory at that path".into());
         }
-        match &self.cwds {
-            None if !self.unchecked_ok => {
-                return Some("processes can't be listed, so it may be in use".into());
-            }
-            // ponytail: in-use worktrees are skipped; stopping their dev servers comes with the
-            // process module.
-            Some(c) if c.iter().any(|c| c.starts_with(&i.path)) => {
-                return Some("a running process has its cwd inside it".into());
-            }
-            _ => {}
+        if !force && !self.under_root(&i.path) {
+            return Some("outside the scan roots; name it with --force to remove it".into());
         }
         match self.recheck.worktree(&i.repo, &i.path) {
-            None => Some("git no longer lists it as a worktree".into()),
-            Some((Class::Keep, why)) => Some(format!("now keep ({why})")),
-            Some((Class::Review, why)) if !force => Some(format!("now review ({why})")),
+            None => return Some("git no longer lists it as a worktree".into()),
+            Some((Class::Keep, why)) => return Some(format!("now keep ({why})")),
+            Some((Class::Review, why)) if !force => return Some(format!("now review ({why})")),
+            _ => {}
+        }
+        // Listed again right before removal: a process may have started since the scan.
+        // ponytail: in-use worktrees are skipped; stopping their dev servers comes with the
+        // process module.
+        match process_cwds() {
+            None if !self.unchecked_ok => {
+                Some("processes can't be listed, so it may be in use".into())
+            }
+            Some(c) if c.iter().any(|c| c.starts_with(&i.path)) => {
+                Some("a running process has its cwd inside it".into())
+            }
             _ => None,
         }
     }
 
-    fn build(&mut self, i: &Item, force: bool, removed: &[PathBuf]) -> Option<String> {
+    fn build(&mut self, i: &Item) -> Option<String> {
         let Some(owner) = i.owner.as_deref() else {
             return Some("no checkout recorded for it".into());
         };
-        if removed.iter().any(|w| i.path.starts_with(w)) {
-            return Some("removed with its worktree".into());
+        if !self.under_root(&i.path) {
+            return Some("outside the scan roots".into());
         }
         if !real_dir(&i.path) || !i.path.starts_with(owner) || !real_dir(owner) {
             return Some("no longer a real directory at that path".into());
@@ -261,7 +276,9 @@ impl Check<'_> {
             return Some("crosses a mount".into());
         }
         match &self.cwds {
-            None if !force => return Some("processes can't be listed".into()),
+            None if !self.unchecked_ok => {
+                return Some("processes can't be listed, so its checkout may be in use".into());
+            }
             Some(c)
                 if c.iter()
                     .any(|c| owner_of(c, &self.owners).is_some_and(|o| o == owner)) =>

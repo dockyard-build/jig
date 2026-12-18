@@ -78,6 +78,7 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
             OnlyArg::Worktrees => Only::Worktrees,
             OnlyArg::Builds => Only::Builds,
         }),
+        budget: None,
     };
     let report = reclaim::scan(&s.roots, s.stale_days, &opts)?;
     let mut forced = vec![];
@@ -91,10 +92,12 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         }
         forced.push(p);
     }
+    let mut picked = false; // the report was printed before an interactive pick
     let pick = if o.apply || ctx.yes {
         Pick::AllSafe
     } else if ctx.interactive && !o.dry_run {
         print!("{}", render(&report));
+        picked = true;
         match ask_pick(&report, &forced)? {
             Some(p) if !p.is_empty() => Pick::Indices(p),
             _ => {
@@ -105,13 +108,10 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
     } else {
         return emit(ctx, &report, || render(&report));
     };
-    // Worktrees can't be checked for running processes: only a person at a terminal may say go.
-    let forced_wt = report
-        .items
-        .iter()
-        .any(|i| i.kind == ItemKind::Worktree && forced.contains(&i.path));
+    // Running processes can't be checked: only a person at a terminal may say go for the
+    // forced items (worktrees and build folders alike).
     let unchecked_ok = !report.in_use_checked
-        && forced_wt
+        && !forced.is_empty()
         && ctx.interactive
         && !o.dry_run
         && confirm(
@@ -119,7 +119,7 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
                 yes: false,
                 ..ctx.clone()
             },
-            "Running processes can't be listed, so forced worktrees may be in use. Remove them anyway",
+            "Running processes can't be listed, so the forced items may be in use. Remove them anyway",
         )?;
     let sel = Selection {
         pick,
@@ -143,9 +143,8 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         },
         actions,
     };
-    let interactive = ctx.interactive;
     emit(ctx, &applied, || {
-        let mut out = if interactive {
+        let mut out = if picked {
             String::new() // the report was printed before the pick
         } else {
             render(&report)

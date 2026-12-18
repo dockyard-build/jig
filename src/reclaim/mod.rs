@@ -34,6 +34,8 @@ pub struct ScanOpts {
     /// How deep under each root to look for repos.
     pub depth: usize,
     pub only: Option<Only>,
+    /// Past this long, sizes and sharing checks are skipped (size 0) and the report is `partial`.
+    pub budget: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +75,8 @@ pub struct Report {
     pub seconds: u64,
     /// Process working directories could be listed. When false nothing is `safe`.
     pub in_use_checked: bool,
+    /// The time budget ran out: some sizes are 0 and some sharing wasn't verified.
+    pub partial: bool,
     /// Sorted by `reclaimable`, largest first.
     pub items: Vec<Item>,
     /// Why some node_modules are real copies instead of shared clones.
@@ -154,6 +158,7 @@ mod tests {
             repos: 1,
             seconds: 0,
             in_use_checked: true,
+            partial: false,
             items,
             findings: vec![],
             notes: vec![],

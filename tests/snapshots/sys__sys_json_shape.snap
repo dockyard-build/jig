@@ -20,6 +20,7 @@ expression: "shape(&v, root.to_str().unwrap())"
         "size": 0
       }
     ],
+    "partial": false,
     "roots": [
       "<root>/code"
     ]
