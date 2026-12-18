@@ -7,16 +7,38 @@
     "ports": {
       "type": "object",
       "properties": {
-        "base": { "type": "integer", "minimum": 1, "description": "First port of the first worktree port block (default 4000)." },
-        "block_size": { "type": "integer", "minimum": 1, "description": "Ports per worktree block (default 10)." }
+        "base": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "First port of the first worktree port block (default 4000)."
+        },
+        "block_size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Ports per worktree block (default 10)."
+        }
       }
     },
     "sys": {
       "type": "object",
       "properties": {
-        "scan_roots": { "type": "array", "items": { "type": "string" }, "description": "Directories `jig sys` scans for stale node_modules, target and .next (default [\"~\"]). Global file only: it chooses where `jig sys clean` deletes things." },
-        "scan_depth": { "type": "integer", "minimum": 1, "description": "How deep to scan below each root (default 6)." },
-        "stale_days": { "type": "integer", "minimum": 0, "description": "Only list dirs untouched for this many days (default 30). Global file only." }
+        "scan_roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Directories `jig sys` scans for stale node_modules, target and .next (default [\"~\"]). Global file only: it chooses where `jig sys clean` deletes things."
+        },
+        "scan_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How deep to scan below each root (default 6)."
+        },
+        "stale_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Only list dirs untouched for this many days (default 30). Global file only."
+        }
       }
     },
     "templates": {
@@ -25,8 +47,18 @@
         "sources": {
           "description": "Named `jig start` templates: a table of name = source (gh:owner/repo[/subdir][#ref], a git URL, or a local path), or an array of sources named by their last path segment. Global file only: a template is fetched and copied into a new directory.",
           "anyOf": [
-            { "type": "object", "additionalProperties": { "type": "string" } },
-            { "type": "array", "items": { "type": "string" } }
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           ]
         }
       }
@@ -40,19 +72,24 @@
       "properties": {
         "provider": {
           "type": "string",
-          "enum": ["vercel", "netlify"],
-          "description": "Deploy provider for `jig deploy`."
+          "description": "Deploy provider for `jig deploy`: vercel, netlify, fly, or one you define or install."
         }
       }
     },
     "secrets": {
       "type": "object",
       "properties": {
-        "provider": { "type": "string", "description": "Secrets provider for `jig env pull` (dotenv-file or your own)." },
+        "provider": {
+          "type": "string",
+          "description": "Secrets provider for `jig env pull` (dotenv-file or your own)."
+        },
         "dotenv-file": {
           "type": "object",
           "properties": {
-            "path": { "type": "string", "description": "The dotenv file the dotenv-file provider copies keys from. Global file only." }
+            "path": {
+              "type": "string",
+              "description": "The dotenv file the dotenv-file provider copies keys from. Global file only."
+            }
           }
         }
       }
@@ -60,18 +97,68 @@
     "mcp": {
       "type": "object",
       "properties": {
-        "allow_writes": { "type": "boolean", "description": "Let `jig mcp` offer the write tools save, wt_new and agent_new (default false). Global file only." }
+        "allow_writes": {
+          "type": "boolean",
+          "description": "Let `jig mcp` offer the write tools save, wt_new and agent_new (default false). Global file only."
+        }
       }
     },
     "agent": {
       "type": "object",
       "properties": {
-        "default": { "type": "string", "description": "Agent used by default." }
+        "default": {
+          "type": "string",
+          "description": "Agent used by default."
+        },
+        "idle_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Minutes of silence after which a supervised agent shows as waiting (default 5)."
+        }
       },
       "additionalProperties": {
         "type": "object",
         "properties": {
-          "cmd": { "type": "string", "description": "Command to run the agent. Global file only." }
+          "cmd": {
+            "type": "string",
+            "description": "Command to run the agent. Global file only."
+          },
+          "auto": {
+            "type": "boolean",
+            "description": "Always run this agent in its unattended mode. Global file only."
+          }
+        }
+      }
+    },
+    "worktrees": {
+      "type": "object",
+      "properties": {
+        "dir": {
+          "type": "string",
+          "description": "Where worktrees go: <dir>/<repo>/<name> (default: <repo>.worktrees next to the repo). Global file only."
+        }
+      }
+    },
+    "toolchain": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Provider that installs missing tools for `jig install` and `jig doctor --fix` (default: the first of mise, brew, rustup, corepack that can). Global file only."
+        }
+      }
+    },
+    "git": {
+      "type": "object",
+      "properties": {
+        "merge_method": {
+          "type": "string",
+          "enum": [
+            "squash",
+            "merge",
+            "rebase"
+          ],
+          "description": "How `jig agent merge` merges a pull request (default squash)."
         }
       }
     }

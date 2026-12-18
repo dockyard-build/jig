@@ -1,0 +1,50 @@
+# Configuration
+
+Layers, highest first: environment, project `jig.toml`, global config.
+
+- **Global config** is `~/.config/jig/config.toml` on every OS, or the file `$JIG_CONFIG` points at (`jig config path`).
+- **Project `jig.toml`** is the nearest one between the current directory and the git root. It overrides global values, except the keys marked *global only*.
+- **Environment**: `JIG_<KEY>`, dots as underscores, upper case (`deploy.provider` is `JIG_DEPLOY_PROVIDER`).
+
+`jig config list` shows which layer each value comes from, `jig config schema` prints the JSON schema ([schema/config.schema.json](../schema/config.schema.json)). `jig config set` writes the global file; add `--project` for `jig.toml`.
+
+*Global only* keys name a program to run, or choose where things go on this machine, so a cloned repo must not be able to set them. In a project `jig.toml` they are ignored with a warning. Environment variables still apply.
+
+| Key | Type | Default | Scope | What it does |
+|-----|------|---------|-------|--------------|
+| `editor` | string | `$VISUAL`, `$EDITOR`, else `code` | global only | Command used by `jig open` and `jig config edit`. |
+| `deploy.provider` | string | none (asked on first use) | any | Deploy provider for `jig deploy`: `vercel`, `netlify`, `fly`, or one you define or install. |
+| `secrets.provider` | string | none | any | Secrets provider for `jig env pull` (`dotenv-file` or your own). |
+| `secrets.dotenv-file.path` | string | none | global only | The dotenv file the `dotenv-file` provider copies keys from. |
+| `templates.sources` | table or array | none | global only | Named `jig start` templates: `name = "source"` pairs, or a list of sources named by their last path segment. A source is `gh:owner/repo[/subdir][#ref]`, a git URL or a local path. |
+| `toolchain.provider` | string | first usable of mise, brew, rustup, corepack | global only | Provider that installs missing tools (`jig install`, `jig doctor --fix`). |
+| `worktrees.dir` | string | `<repo>.worktrees` next to the repo | global only | Where worktrees go: `<dir>/<repo>/<name>`. `~` is expanded. |
+| `ports.base` | integer | `4000` | global only | First port of the first worktree port block. |
+| `ports.block_size` | integer | `10` | global only | Ports per worktree block. |
+| `sys.scan_roots` | list of strings | `["~"]` | global only | Directories `jig sys` scans for stale `node_modules`, `target` and `.next`. It decides where `jig sys clean` may delete. |
+| `sys.scan_depth` | integer | `6` | any | How deep to scan below each root. |
+| `sys.stale_days` | integer | `30` | global only | Only dirs untouched for this many days are listed or removed. |
+| `git.merge_method` | `squash`, `merge` or `rebase` | `squash` | any | How `jig agent merge` merges a pull request. |
+| `agent.default` | string | none (asked on first use) | any | Agent provider `jig agent new` uses when `--agent` is not given. |
+| `agent.idle_minutes` | integer | `5` | any | Minutes without log output after which a supervised agent shows as waiting. |
+| `agent.<name>.cmd` | string | the built-in's own program | global only | Replaces the program of a built-in agent provider (`claude`, `codex`, `aider`). |
+| `agent.<name>.auto` | boolean | `false` | global only | Always start that agent in its unattended mode, as if `--auto` was given. |
+| `mcp.allow_writes` | boolean | `false` | global only | Lets `jig mcp` offer the write tools `save`, `wt_new` and `agent_new`. |
+
+Anything else you put in the file is kept and shown by `jig config list`.
+
+## Project-only tables
+
+A project `jig.toml` can also define commands: `run`, `check`, `build`, `test`, `worktree`, `hooks` and `providers`. jig never runs them until you approve them, see [trust.md](trust.md).
+
+## Commands
+
+```bash
+jig config list                   # every value and the layer it comes from
+jig config get deploy.provider
+jig config set deploy.provider fly
+jig config set --project git.merge_method rebase
+jig config unset deploy.provider
+jig config path                   # the global file
+jig config edit                   # open it in `editor`
+```

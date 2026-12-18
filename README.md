@@ -6,17 +6,21 @@ A powerful terminal toolkit for developers to streamline their workflow. Jig pro
 
 - **Projects**: clone and install (`clone`), scaffold (`start`), clean build artifacts (`clean`)
 - **Performance**: built-in HTTP load tester with a live chart (`perf load`), Web Vitals and page weight via headless Chrome (`perf page`)
-- **Workflow**: open in your editor, deploy to Vercel or Netlify, shell integration that cds for you
+- **Workflow**: git worktrees with their own ports, parallel coding agents, deploy to Vercel, Netlify, Fly or your own provider, shell integration that cds for you
 - **Config**: TOML settings, global plus per-project `jig.toml`
 
 ## Installation
 
 ```bash
-cargo install --git https://github.com/sneddonisaac/thunk jig-cli   # installs the `jig` binary
+cargo install --locked --git https://github.com/sneddonisaac/thunk jig-cli   # installs the `jig` binary
 # or from a checkout: cargo install --path .   (make install)
 ```
 
-A Homebrew formula will follow.
+Once released, with Homebrew (not available yet):
+
+```bash
+brew install sneddonisaac/tap/jig
+```
 
 Then add the shell integration so `mkcd`, `clone` and `start` can cd into the new directory:
 
@@ -26,15 +30,24 @@ eval "$(jig init bash)"    # ~/.bashrc
 jig init fish | source     # ~/.config/fish/config.fish
 ```
 
-## Quick Start
+`jig upgrade --self` updates jig with whatever installed it (brew or cargo; add `--dry-run` to see the command first).
+
+## Quick start
 
 ```bash
-jig clone https://github.com/user/repo     # clone, install deps (pnpm/yarn/bun/npm from the lockfile), cd in
-jig start nextjs my-app                    # scaffold and cd in
-jig perf load https://example.com -d 30s -c 100 --live
-jig perf page example.com --json
-jig clean --dry-run
+jig clone https://github.com/user/repo       # clone, install deps with the lockfile's package manager, cd in
+cd repo && jig doctor                        # are the tools this project needs installed, at the right versions?
+jig run                                      # the dev command, on this worktree's own port block
+jig check                                    # typecheck, lint and tests; keeps going past failures
+jig wt new feature-x                         # a second worktree on branch feature-x, with its own ports
+jig agent new "fix the login redirect"       # a coding agent in its own worktree (see docs/agents.md)
+jig status && jig save "fix redirect"  # what changed, then commit
+jig pr                                       # push and open a pull request (needs gh)
+jig deploy --prod                            # vercel, netlify, fly or your own provider
+jig sys                                      # disk, memory, CPU and stale node_modules/target/.next
 ```
+
+Run `jig` with no arguments for a home screen: the project, branch, agents, ports in use and doctor warnings.
 
 ## Commands
 
@@ -51,20 +64,25 @@ jig clean --dry-run
 | `perf load <url> [-d 10s] [-c 50] [--timeout 10s] [--live] [--json] [-o file]` | Load test: RPS, latency p50/p90/p99/max, status codes, errors, throughput |
 | `perf page <url> [--chrome path] [--json] [--save file]` | TTFB, DOMContentLoaded, load, LCP, CLS, page weight by resource type |
 | `doctor` | Check git, gh, tmux, the project's stack tools (and versions) and deploy CLI; exits 1 on a failure |
+| `run`, `check [--only a,b]`, `build`, `test` | The project's own commands (a trusted `jig.toml`) or the detected ones, each with `--dry-run` |
+| `env diff\|check\|pull` | Compare `.env` with `.env.example`; pull values from a secrets provider. Prints key names, never values |
+| `status`, `save`, `sync`, `pull`, `branch`, `pr`, `prs`, `ci` | Everyday git and GitHub (`pr`, `prs` and `ci` need `gh`) |
+| `wt new\|ls\|rm`, `ports` | Git worktrees, each with its own port block; what is listening |
+| `agent new\|ls\|attach\|logs\|stop\|review\|pr\|merge\|rm` | Coding agents in parallel worktrees: [docs/agents.md](docs/agents.md) |
+| `sys [--watch]`, `sys clean` | Machine load and stale dev clutter; `clean` frees it |
+| `install <tool>` | Install node, rust, go, python, pnpm, yarn, git, gh or tmux with mise, brew, rustup or corepack |
+| `trust`, `plugin`, `provider` | See below |
+| `mcp` | Serve jig's commands to MCP clients over stdio |
+| `upgrade --self [--dry-run]` | Upgrade jig itself |
 | `completions <shell>` | Print shell completions |
 
 Reports (`-o` / `--save`) are JSON when the file ends in `.json`, text otherwise. Nothing is written unless you ask.
 
 ## Configuration
 
-Global settings live in `~/.config/jig/config.toml` on every OS (run `jig config path`), or wherever `$JIG_CONFIG` points. A `jig.toml` in the current directory overrides global values.
+Global settings live in `~/.config/jig/config.toml` on every OS (run `jig config path`), or wherever `$JIG_CONFIG` points. A project's `jig.toml` is the nearest one from the current directory up to the git root (the project root); it overrides global values, except keys that name a program or choose where things go on your machine, which only your global config can set.
 
-| Key | Used by |
-|-----|---------|
-| `editor` | `open` (global config only; a project `jig.toml` cannot set it) |
-| `deploy.provider` | `deploy` (a built-in, global, trusted-project or installed provider; anything else is rejected) |
-
-Layers, highest first: environment, project `jig.toml`, global config. `jig config list` shows which layer each value comes from; `jig config schema` prints the JSON schema.
+Layers, highest first: environment (`JIG_<KEY>`), project `jig.toml`, global config. `jig config list` shows which layer each value comes from. Every key, its default and scope is in [docs/config.md](docs/config.md).
 
 ## Trust
 
@@ -76,7 +94,7 @@ jig trust            # review and approve
 jig trust --revoke   # forget trust for this project
 ```
 
-Trust is tied to the file contents, so a changed `jig.toml` has to be approved again. Global config is yours and always trusted.
+Trust is tied to the file contents, so a changed command table has to be approved again. Details: [docs/trust.md](docs/trust.md).
 
 ## Plugins
 
@@ -89,18 +107,44 @@ jig plugin update [name]
 jig plugin rm <name>
 ```
 
+See [docs/plugins.md](docs/plugins.md).
+
 ## Providers
 
-Providers are pluggable backends for built-in commands (`deploy` today). Wrap an existing CLI with a TOML template:
+Providers are pluggable backends for deploy, agents, templates, secrets and toolchains. Wrap an existing CLI with a TOML template, or write an executable `jig-provider-<kind>-<name>` that speaks JSON over stdin/stdout. `jig provider new <kind> <name> --lang sh|node|python|rust` scaffolds one, `jig provider ls` shows what resolves. Overview in [docs/providers.md](docs/providers.md), the contract in [docs/protocol.md](docs/protocol.md).
 
-```toml
-# global config, or a trusted project jig.toml
-[providers.deploy.fly]
-deploy = ["fly", "deploy", "--app", "{{app}}", "{{args}}"]
-status = "fly status --app {{app}}"
+## Agents
+
+`jig agent new "<task>"` starts a coding agent (built in: `claude`, `codex`, `aider`, or your own provider) on its own branch and worktree with its own ports, in tmux when available. See [docs/agents.md](docs/agents.md).
+
+## MCP
+
+`jig mcp` serves jig's read-only commands (`status`, `wt_ls`, `agent_ls`, `ports`, `doctor`, `sys`) to an MCP client over stdio. Register it as a stdio server with a generic entry like this (the surrounding file and key differ per client):
+
+```json
+{ "command": "jig", "args": ["mcp"] }
 ```
 
-Or write an executable `jig-provider-<kind>-<name>` that speaks JSON over stdin/stdout. `jig provider new <kind> <name> --lang sh|node|python|rust` scaffolds one, `jig provider ls` shows what resolves, `jig provider call` runs a single op. The contract is in [docs/protocol.md](docs/protocol.md).
+The write tools `save`, `wt_new` and `agent_new` appear only with `mcp.allow_writes = true` in your global config. Tools never prompt, trust a repo or confirm anything on your behalf: whatever needs that fails with its normal error code.
+
+## Environment files
+
+`jig env diff|check|pull` compares `.env` (and `.env.local`) with `.env.example`. Output is key names only: it never prints a value, not even from `pull`, which writes values to `.env` without echoing them.
+
+## Cleaning up safely
+
+`jig sys clean` removes stale `node_modules`, Rust `target` and `.next` directories, plus orphaned worktree entries and dead agent entries. Preview with `--dry-run`; narrow it with `--kind node_modules|target|next|worktrees|agents`. It deletes nothing without a confirmation (or `-y`), and it refuses anything that fails these checks, again immediately before deleting:
+
+- only under `sys.scan_roots` (default `~`, set in your global config only; a cloned repo cannot widen it), skipping `Library`, `Applications` and hidden directories;
+- only a real directory with the exact name (never a symlink, never a path that resolves elsewhere), next to a `package.json` (`node_modules`, `.next`) or `Cargo.toml` (`target`);
+- never across a mount point;
+- only if nothing inside was touched for `sys.stale_days` (default 30), and not touched since the scan.
+
+Orphaned worktree entries are only jig's records of directories that are already gone. Dead agent entries are only the state records of agents that are no longer running, with their log files under jig's own state directory; an agent that is running again is skipped.
+
+## Update check
+
+At most once a day, when stderr is a terminal, jig checks GitHub for a newer release and prints a one-line notice at exit. The check runs in a detached background process, never delays a command, and sends only a generic `jig/<version>` User-Agent. It is silent under `--json` and when `CI=true`. Turn it off with `JIG_NO_UPDATE_CHECK=1`.
 
 ## Output contract
 
