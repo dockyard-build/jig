@@ -50,7 +50,7 @@ pub fn run(_ctx: &Ctx, repo: &str, dir: Option<PathBuf>, no_install: bool) -> Re
 }
 
 /// Directory name git clone would use: last path segment, minus a trailing `/` and `.git`.
-fn repo_dir_name(repo: &str) -> Result<String> {
+pub(super) fn repo_dir_name(repo: &str) -> Result<String> {
     let trimmed = repo.trim().trim_end_matches('/');
     let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
     let name = trimmed.rsplit(['/', ':']).next().unwrap_or_default();

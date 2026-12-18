@@ -19,6 +19,18 @@
         "stale_days": { "type": "integer", "minimum": 0, "description": "Only list dirs untouched for this many days (default 30). Global file only." }
       }
     },
+    "templates": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "description": "Named `jig start` templates: a table of name = source (gh:owner/repo[/subdir][#ref], a git URL, or a local path), or an array of sources named by their last path segment. Global file only: a template is fetched and copied into a new directory.",
+          "anyOf": [
+            { "type": "object", "additionalProperties": { "type": "string" } },
+            { "type": "array", "items": { "type": "string" } }
+          ]
+        }
+      }
+    },
     "editor": {
       "type": "string",
       "description": "Command used by `jig open` and `jig config edit`. Global file only."

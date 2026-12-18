@@ -177,7 +177,7 @@ fn check_copy(root: &Path, entry: &str) -> Result<()> {
     Ok(())
 }
 
-fn detected_install(dir: &Path) -> Option<Vec<String>> {
+pub fn detected_install(dir: &Path) -> Option<Vec<String>> {
     let stack = detect::detect(dir).ok()?;
     match (stack.kind, stack.package_manager) {
         (StackKind::Node, Some(pm)) => Some(vec![pm, "install".into()]),

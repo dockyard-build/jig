@@ -20,6 +20,12 @@ pub fn run_cmd(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
+/// Like [`run_cmd`], but the child's stdout goes to our stderr so stdout stays ours.
+pub fn run_cmd_err(cmd: &mut Command) -> Result<()> {
+    cmd.stdout(Stdio::from(std::io::stderr()));
+    run_cmd(cmd)
+}
+
 /// Run `cmd` with stdin and stderr closed and return its stdout, or None if it can't start or
 /// takes longer than `limit` (then it is killed). For quick probes like `--jig-describe`.
 pub fn stdout_within(cmd: &mut Command, limit: Duration) -> Option<String> {

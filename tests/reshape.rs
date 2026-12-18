@@ -203,7 +203,7 @@ fn start_with_url_hints_clone() {
         "somewhere/r.git",
     ] {
         jig()
-            .args(["start", url, "dir"])
+            .args(["start", url])
             .assert()
             .code(2)
             .stdout("")

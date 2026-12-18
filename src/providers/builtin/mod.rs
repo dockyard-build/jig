@@ -3,13 +3,17 @@
 
 mod agent;
 mod deploy;
+mod templates;
 mod toolchain;
 
 use super::Provider;
 
+pub use templates::STACKS;
+
 pub fn all() -> Vec<Box<dyn Provider>> {
     let mut v = deploy::all();
     v.extend(agent::all());
+    v.extend(templates::all());
     v.extend(toolchain::all());
     v
 }

@@ -17,7 +17,7 @@ There are two forms with the same semantics:
 |-------------|-------------------------------------------------|-------|
 | `deploy`    | `deploy`, `status`, `wait`, `logs`, `rollback`  | `wait` and `deploy` may stream progress events. |
 | `agent`     | `launch`, `status`                              | `launch` returns a launch spec that jig runs itself; providers never manage processes. `status` is optional. See [Agent providers](#agent-providers). |
-| `template`  | `list`, `create`                                | Provisional until `jig start` templates ship. |
+| `template`  | `fetch`                                         | `jig start`: params `{source, dest, name}`; populate `dest` and return `{dir, install?}` (`install: false` skips the dependency install). Built-in providers: `git` (`gh:`, git URLs, local paths) and `builtin` (stacks). |
 | `secrets`   | `pull`, `list`                                  | Provisional until `jig env` ships. |
 | `toolchain` | `check`, `install`                              | Provisional until `jig doctor --fix` ships. |
 

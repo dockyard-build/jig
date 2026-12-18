@@ -41,7 +41,7 @@ impl Kind {
         match self {
             Kind::Deploy => &["deploy", "status", "wait", "logs", "rollback"],
             Kind::Agent => &["launch", "status"],
-            Kind::Template => &["list", "create"],
+            Kind::Template => &["fetch"],
             Kind::Secrets => &["pull", "list"],
             Kind::Toolchain => &["check", "install"],
         }
