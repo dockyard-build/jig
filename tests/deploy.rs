@@ -134,3 +134,306 @@ fn unset_provider_errors_with_hint_when_not_interactive() {
         .failure()
         .stderr(predicate::str::contains("deploy.provider"));
 }
+
+/// A fake CLI in `bin` that appends its argv to `<name>.log`. `outs` are printed one per call
+/// (the last repeats).
+#[cfg(unix)]
+fn fake(bin: &Path, name: &str, outs: &[&str]) {
+    let mut body = String::from("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.log\"\nn=0\n");
+    body.push_str(
+        "[ -f \"$0.n\" ] && read -r n < \"$0.n\"\nprintf '%s\\n' $((n + 1)) > \"$0.n\"\n",
+    );
+    for (i, o) in outs.iter().enumerate() {
+        let test = if i + 1 == outs.len() {
+            String::new()
+        } else {
+            format!("[ \"$n\" = {i} ] && ")
+        };
+        body.push_str(&format!("{test}{{ printf '%s\\n' '{o}'; exit 0; }}\n"));
+    }
+    write_exec(&bin.join(name), body);
+}
+
+#[cfg(unix)]
+fn log(bin: &Path, name: &str) -> String {
+    std::fs::read_to_string(bin.join(format!("{name}.log"))).unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn write_exec(p: &Path, body: String) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(p, body).unwrap();
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn vercel_rollback_passes_the_target() {
+    let d = tempfile::tempdir().unwrap();
+    fake(d.path(), "vercel", &[""]);
+    jig(d.path(), d.path(), d.path())
+        .args(["deploy", "--provider", "vercel", "rollback", "dpl_1"])
+        .assert()
+        .success();
+    assert_eq!(log(d.path(), "vercel"), "rollback dpl_1\n");
+}
+
+#[test]
+fn fly_rollback_is_unsupported() {
+    let d = tempfile::tempdir().unwrap();
+    jig(d.path(), d.path(), d.path())
+        .args(["deploy", "--provider", "fly", "rollback"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "`rollback` is not supported by deploy provider `fly`",
+        ));
+}
+
+#[cfg(unix)]
+#[test]
+fn netlify_prod_runs_the_prod_op() {
+    let d = tempfile::tempdir().unwrap();
+    fake(d.path(), "netlify", &[""]);
+    jig(d.path(), d.path(), d.path())
+        .args(["deploy", "--provider", "netlify", "--prod"])
+        .assert()
+        .success();
+    assert_eq!(log(d.path(), "netlify"), "deploy --prod\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn env_reaches_vercel_as_target() {
+    let d = tempfile::tempdir().unwrap();
+    fake(d.path(), "vercel", &[""]);
+    jig(d.path(), d.path(), d.path())
+        .args(["deploy", "--provider", "vercel", "--env", "staging"])
+        .assert()
+        .success();
+    assert_eq!(log(d.path(), "vercel"), "deploy --target staging\n");
+}
+
+#[test]
+fn dry_run_json_is_exactly_provider_and_argv() {
+    let d = tempfile::tempdir().unwrap();
+    let out = jig(d.path(), d.path(), d.path())
+        .args(["--json", "deploy", "--provider", "vercel", "--dry-run"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({"provider": "vercel", "argv": ["vercel", "deploy"]})
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_provider_url_is_printed() {
+    let d = tempfile::tempdir().unwrap();
+    exec_provider(
+        d.path(),
+        "demo",
+        &[r#"{"ok":true,"result":{"url":"https://x.example","state":"ready"}}"#],
+    );
+    jig(d.path(), d.path(), d.path())
+        .args(["deploy", "--provider", "demo"])
+        .assert()
+        .success()
+        .stdout("https://x.example\n");
+}
+
+/// A `jig-provider-deploy-<name>` answering each call with the next of `resps`.
+#[cfg(unix)]
+fn exec_provider(bin: &Path, name: &str, resps: &[&str]) {
+    let bin_name = format!("jig-provider-deploy-{name}");
+    let describe = r#"{"kind":"deploy","name":"x","ops":["deploy","status"],"protocol":1}"#;
+    let mut body = format!(
+        "#!/bin/sh\nif [ \"$1\" = --jig-describe ]; then printf '%s\\n' '{describe}'; exit 0; fi\nread -r _\n"
+    );
+    body.push_str(
+        "n=0\n[ -f \"$0.n\" ] && read -r n < \"$0.n\"\nprintf '%s\\n' $((n + 1)) > \"$0.n\"\n",
+    );
+    for (i, r) in resps.iter().enumerate() {
+        let test = if i + 1 == resps.len() {
+            String::new()
+        } else {
+            format!("[ \"$n\" = {i} ] && ")
+        };
+        body.push_str(&format!("{test}{{ printf '%s\\n' '{r}'; exit 0; }}\n"));
+    }
+    write_exec(&bin.join(bin_name), body);
+}
+
+#[cfg(unix)]
+#[test]
+fn status_maps_vercel_fly_and_netlify_output() {
+    let d = tempfile::tempdir().unwrap();
+    let cases = [
+        ("vercel", "    status      ● Ready", "ready"),
+        ("vercel", "    status      ● Building", "building"),
+        ("vercel", "    status      ● Error", "error"),
+        ("vercel", "garbage", "unknown"),
+        (
+            "fly",
+            r#"{"Machines":[{"state":"started"},{"state":"started"}]}"#,
+            "ready",
+        ),
+        (
+            "fly",
+            r#"{"Machines":[{"state":"started"},{"state":"stopped"}]}"#,
+            "unknown",
+        ),
+        ("netlify", r#"{"siteData":{"site-name":"s"}}"#, "ready"),
+        ("netlify", "not json", "unknown"),
+    ];
+    for (prov, out, want) in cases {
+        fake(d.path(), prov, &[out]);
+        let args: &[&str] = if prov == "vercel" {
+            &["status", "dpl_1"]
+        } else {
+            &["status"]
+        };
+        let o = jig(d.path(), d.path(), d.path())
+            .args(["--json", "deploy", "--provider", prov])
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let v: Value = serde_json::from_slice(&o).unwrap();
+        assert_eq!(v["state"], want, "{prov}: {out}");
+        assert_eq!(v["provider"], prov);
+        assert!(v.get("raw").is_some());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_polls_until_ready() {
+    let d = tempfile::tempdir().unwrap();
+    fake(
+        d.path(),
+        "vercel",
+        &["status ● Building", "status ● Building", "status ● Ready"],
+    );
+    let out = jig(d.path(), d.path(), d.path())
+        .args([
+            "--json",
+            "deploy",
+            "--provider",
+            "vercel",
+            "wait",
+            "dpl_1",
+            "--interval",
+            "1ms",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("building"))
+        .get_output()
+        .stdout
+        .clone();
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["state"], "ready");
+    assert_eq!(v["provider"], "vercel");
+    assert!(v["elapsed_ms"].is_u64());
+    assert_eq!(log(d.path(), "vercel").lines().count(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_fails_on_error_state() {
+    let d = tempfile::tempdir().unwrap();
+    fake(d.path(), "vercel", &["status ● Error"]);
+    let out = jig(d.path(), d.path(), d.path())
+        .args([
+            "--json",
+            "deploy",
+            "--provider",
+            "vercel",
+            "wait",
+            "dpl_1",
+            "--interval",
+            "1ms",
+        ])
+        .assert()
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["error"]["code"], "deploy_failed");
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_times_out() {
+    let d = tempfile::tempdir().unwrap();
+    fake(d.path(), "vercel", &["status ● Building"]);
+    let out = jig(d.path(), d.path(), d.path())
+        .args([
+            "--json",
+            "deploy",
+            "--provider",
+            "vercel",
+            "wait",
+            "dpl_1",
+            "--interval",
+            "5ms",
+            "--timeout",
+            "40ms",
+        ])
+        .assert()
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["error"]["code"], "timeout");
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_uses_exec_provider_state() {
+    let d = tempfile::tempdir().unwrap();
+    exec_provider(
+        d.path(),
+        "demo",
+        &[
+            r#"{"ok":true,"result":{"state":"building"}}"#,
+            r#"{"ok":true,"result":{"state":"ready"}}"#,
+        ],
+    );
+    jig(d.path(), d.path(), d.path())
+        .args(["deploy", "--provider", "demo", "wait", "--interval", "1ms"])
+        .assert()
+        .success();
+}
+
+#[cfg(unix)]
+#[test]
+fn custom_capture_template_is_not_streamed() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("config.toml"),
+        "[providers.deploy.cap]\nstatus = { argv = [\"echo\", \"{\\\"state\\\":\\\"ready\\\"}\"], capture = true }\n",
+    )
+    .unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let out = jig(d.path(), d.path(), Path::new(&path))
+        .args(["--json", "deploy", "--provider", "cap", "status"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["state"], "ready");
+    assert_eq!(v["raw"]["state"], "ready");
+}

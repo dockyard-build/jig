@@ -6,9 +6,13 @@
 //!   substitution, so values can never add arguments.
 //! - `op = { sh = "…" }`: run by `sh -c`; values arrive as `$JIG_VAR_<NAME>` and `params.args`
 //!   as `"$@"`, never interpolated into the script (`{{…}}` in it is left alone).
+//! - `op = { argv = ["prog", …] }`: the array form as a table, so it can carry `capture`.
+//! - `capture = true` (with `sh` or `argv`): stdout is captured (at most 16 MiB) and returned as
+//!   `{"exit_code", "stdout"}` instead of reaching the terminal.
+//! - `{{name?}}` as a whole array element is dropped when no `name` param was given.
 
 use std::collections::BTreeMap;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -35,6 +39,9 @@ impl Template {
 }
 
 const ARGS: &str = "args";
+
+/// The most stdout jig will capture from one op.
+const MAX_CAPTURE: u64 = 16 * 1024 * 1024;
 
 fn var_error(msg: String) -> anyhow::Error {
     JigError::new("template_var", msg).into()
@@ -96,6 +103,11 @@ fn whole(s: &str) -> Option<&str> {
     ident(s.strip_prefix("{{")?.strip_suffix("}}")?)
 }
 
+/// The name if `s` is exactly one optional placeholder, `{{name?}}`.
+fn whole_optional(s: &str) -> Option<&str> {
+    ident(s.strip_prefix("{{")?.strip_suffix("?}}")?)
+}
+
 /// Replace every `{{name}}` in `s`; a placeholder with no value is an error naming it.
 /// Other `{{…}}` (e.g. Go templates like `{{.Names}}`) pass through untouched.
 fn substitute(s: &str, vars: &BTreeMap<String, Value>) -> Result<String> {
@@ -104,6 +116,13 @@ fn substitute(s: &str, vars: &BTreeMap<String, Value>) -> Result<String> {
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
+        if let Some(end) = after.find("}}") {
+            if let Some(n) = after[..end].strip_suffix('?').and_then(ident) {
+                return Err(var_error(format!(
+                    "`{{{{{n}?}}}}` is optional only as a whole argument on its own, not part of `{s}`"
+                )));
+            }
+        }
         let found = after
             .find("}}")
             .and_then(|end| ident(&after[..end]).map(|n| (n, end)));
@@ -140,6 +159,20 @@ fn expand(parts: &[String], req: &Request) -> Result<Vec<String>> {
     for p in parts {
         if whole(p) == Some(ARGS) {
             argv.extend(args(req)?);
+        } else if let Some(name) = whole_optional(p) {
+            if name == ARGS {
+                return Err(var_error(
+                    "`{{args}}` cannot be optional (`{{args?}}`)".into(),
+                ));
+            }
+            match vars.get(name) {
+                None | Some(Value::Null) => {}
+                Some(v) => argv.push(scalar(v).ok_or_else(|| {
+                    var_error(format!(
+                        "param `{name}` must be a string, number or bool to use in a template"
+                    ))
+                })?),
+            }
         } else {
             argv.push(substitute(p, &vars)?);
         }
@@ -161,7 +194,44 @@ fn env_name(var: &str) -> String {
     format!("{}VAR_{up}", brand::ENV_PREFIX)
 }
 
+/// What a table-form op runs.
+enum Body<'a> {
+    Sh(&'a str),
+    Argv(Vec<String>),
+}
+
+/// A table op is `{ sh = "…" }` or `{ argv = […] }`, each with an optional `capture = true|false`.
+fn body(t: &toml::Table) -> Option<Body<'_>> {
+    if t.keys()
+        .any(|k| !matches!(k.as_str(), "sh" | "argv" | "capture"))
+    {
+        return None;
+    }
+    if t.get("capture").is_some_and(|c| !c.is_bool()) {
+        return None;
+    }
+    match (t.get("sh"), t.get("argv")) {
+        (Some(s), None) => s.as_str().map(Body::Sh),
+        (None, Some(a)) => a
+            .as_array()?
+            .iter()
+            .map(|v| v.as_str().map(String::from))
+            .collect::<Option<_>>()
+            .map(Body::Argv),
+        _ => None,
+    }
+}
+
 impl Template {
+    fn captures(&self, op: &str) -> bool {
+        self.ops
+            .get(op)
+            .and_then(|v| v.as_table())
+            .and_then(|t| t.get("capture"))
+            .and_then(|c| c.as_bool())
+            .unwrap_or(false)
+    }
+
     /// The command `op` would run, after substitution (`sh -c …` for `{ sh = … }` ops).
     pub fn plan(&self, req: &Request) -> Result<Vec<String>> {
         let spec = self
@@ -170,7 +240,7 @@ impl Template {
             .ok_or_else(|| unsupported(self.kind, &self.name, &req.op))?;
         let bad = || {
             anyhow!(
-                "{} must be a string, an array of strings or {{ sh = \"…\" }}",
+                "{} must be a string, an array of strings, {{ sh = \"…\" }} or {{ argv = […] }} (each with an optional `capture = true`)",
                 self.what(&req.op)
             )
         };
@@ -189,13 +259,14 @@ impl Template {
                     .ok_or_else(bad)?;
                 expand(&parts, req)
             }
-            toml::Value::Table(t) => match (t.get("sh").and_then(|v| v.as_str()), t.len()) {
-                (Some(script), 1) => {
+            toml::Value::Table(t) => match body(t) {
+                Some(Body::Sh(script)) => {
                     let mut argv = vec!["sh".into(), "-c".into(), script.into(), "sh".into()];
                     argv.extend(args(req)?);
                     Ok(argv)
                 }
-                _ => Err(bad()),
+                Some(Body::Argv(parts)) => expand(&parts, req),
+                None => Err(bad()),
             },
             _ => Err(bad()),
         }
@@ -228,14 +299,44 @@ impl Template {
             cmd.stdout(Stdio::from(std::io::stderr()));
         }
         let prog = cmd.get_program().to_string_lossy().into_owned();
-        let status = cmd.status().map_err(|e| match e.kind() {
+        let capture = self.captures(&req.op);
+        if capture {
+            cmd.stdout(Stdio::piped());
+        }
+        let spawn_err = |e: std::io::Error| match e.kind() {
             ErrorKind::NotFound => anyhow!(
                 "`{prog}` not found (used by {}), install it and make sure it is on your PATH",
                 self.what(&req.op)
             ),
             _ => anyhow::Error::new(e).context(format!("failed to run `{prog}`")),
-        })?;
-        Ok(json!({ "exit_code": status.code() }))
+        };
+        if !capture {
+            let status = cmd.status().map_err(spawn_err)?;
+            return Ok(json!({ "exit_code": status.code() }));
+        }
+        let mut child = cmd.spawn().map_err(spawn_err)?;
+        let mut out = Vec::new();
+        let read = child
+            .stdout
+            .take()
+            .expect("piped")
+            .take(MAX_CAPTURE + 1)
+            .read_to_end(&mut out);
+        if read.is_err() || out.len() as u64 > MAX_CAPTURE {
+            let _ = child.kill();
+            let _ = child.wait();
+            read?;
+            bail!(
+                "{} wrote more than {} MiB to stdout",
+                self.what(&req.op),
+                MAX_CAPTURE / 1024 / 1024
+            );
+        }
+        let status = child.wait()?;
+        Ok(json!({
+            "exit_code": status.code(),
+            "stdout": String::from_utf8_lossy(&out),
+        }))
     }
 
     fn run_argv(&self, argv: Vec<String>, req: &Request) -> Result<Value> {
@@ -322,5 +423,56 @@ mod tests {
         assert_eq!(whole("{{ args }}"), Some("args"));
         assert_eq!(whole("{{a}}{{b}}"), None);
         assert_eq!(env_name("api-key"), "JIG_VAR_API_KEY");
+        let e = substitute("--t={{env?}}", &vars).unwrap_err().to_string();
+        assert!(e.contains("whole argument"), "{e}");
+    }
+
+    fn req(params: Value) -> Request {
+        use crate::providers::Context;
+        Request::new(
+            Kind::Deploy,
+            "deploy",
+            params,
+            Context {
+                project_root: ".".into(),
+                worktree: None,
+                json: false,
+                dry_run: true,
+                jig_version: "0".into(),
+            },
+        )
+    }
+
+    fn tpl(spec: &str) -> Template {
+        Template::new(
+            Kind::Deploy,
+            "t",
+            format!("deploy = {spec}").parse().unwrap(),
+        )
+    }
+
+    #[test]
+    fn optional_elements_drop_when_unset() {
+        let t = tpl(r#"["x", "{{env?}}", "y"]"#);
+        assert_eq!(t.plan(&req(json!({}))).unwrap(), ["x", "y"]);
+        assert_eq!(t.plan(&req(json!({"env": "p"}))).unwrap(), ["x", "p", "y"]);
+        assert!(tpl(r#"["x", "{{args?}}"]"#).plan(&req(json!({}))).is_err());
+        assert!(tpl(r#"["x", "a{{env?}}"]"#).plan(&req(json!({}))).is_err());
+    }
+
+    #[test]
+    fn table_ops_validate_shape_and_capture() {
+        let ok = tpl(r#"{ argv = ["x", "{{a}}"], capture = true }"#);
+        assert!(ok.captures("deploy"));
+        assert_eq!(ok.plan(&req(json!({"a": 1}))).unwrap(), ["x", "1"]);
+        for bad in [
+            r#"{ argv = ["x"], sh = "y" }"#,
+            r#"{ argv = ["x"], capture = "yes" }"#,
+            r#"{ argv = [1] }"#,
+            r#"{ capture = true }"#,
+            r#"{ argv = ["x"], extra = 1 }"#,
+        ] {
+            assert!(tpl(bad).plan(&req(json!({}))).is_err(), "{bad}");
+        }
     }
 }

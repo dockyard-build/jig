@@ -2,7 +2,7 @@
 //! template provider as user-written ones.
 
 mod agent;
-mod deploy;
+pub mod deploy;
 mod dotenv_file;
 mod templates;
 mod toolchain;

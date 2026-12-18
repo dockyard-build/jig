@@ -57,6 +57,11 @@ logs = { sh = 'fly logs --app "$JIG_VAR_APP" "$@" | tail -n 100' }
   `docker ps --format`, is left as it is.
 - `{{args}}` as a whole element expands to the extra arguments (`params.args`), one argument
   each. It can't be part of a larger string.
+- `{{name?}}` as a whole element is dropped when there is no `name` param. It can't be part of
+  a larger string, and `{{args?}}` is an error.
+- `{ argv = [...], capture = true }` (or `{ sh = "…", capture = true }`) captures stdout (at most
+  16 MiB) instead of printing it, and returns `{"exit_code", "stdout"}`. `jig deploy status`
+  reads a template's `state` from JSON stdout (`ready`, `building`, `error`, else `unknown`).
 - `sh` templates get every value as `$JIG_VAR_<NAME>` (upper-cased, non-alphanumerics become
   `_`) and the extra arguments as `"$@"`. Nothing in an `sh` script is substituted.
 - The command runs in the project root with stdin, stdout and stderr inherited (stdout goes
