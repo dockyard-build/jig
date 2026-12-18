@@ -87,7 +87,7 @@ pub fn pull(ctx: &Ctx) -> Result<()> {
     let root = git::repo_root(&std::env::current_dir()?)?;
     let before = git::rev_parse(&root, "HEAD").ok();
     // LC_ALL=C so the message match below works in any locale.
-    let out = std::process::Command::new("git")
+    let out = crate::util::git_cmd()
         .args(["pull", "--ff-only"])
         .env("LC_ALL", "C")
         .current_dir(&root)

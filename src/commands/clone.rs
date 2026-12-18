@@ -21,7 +21,7 @@ pub fn run(ctx: &Ctx, repo: &str, dir: Option<PathBuf>, no_install: bool) -> Res
 
     eprintln!("Cloning {repo} into {}...", target.display());
     run_cmd_err(
-        Command::new("git")
+        crate::util::git_cmd()
             .arg("clone")
             .arg("--")
             .arg(repo)

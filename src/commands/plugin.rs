@@ -287,7 +287,7 @@ fn stage_and_install(
 ) -> Result<()> {
     if let Some(url) = git_url(source) {
         run_cmd(
-            Command::new("git")
+            crate::util::git_cmd()
                 .args(["clone", "--depth", "1", "--", &url])
                 .arg(staging)
                 .stdout(Stdio::from(std::io::stderr())),

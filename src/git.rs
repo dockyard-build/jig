@@ -58,7 +58,7 @@ pub fn repo_root(cwd: &Path) -> Result<PathBuf> {
 
 /// Run git and return whether it exited zero (errors only when git can't start).
 pub fn git_ok(root: &Path, args: &[&str]) -> Result<bool> {
-    Ok(Command::new("git")
+    Ok(crate::util::git_cmd()
         .args(args)
         .current_dir(root)
         .output()

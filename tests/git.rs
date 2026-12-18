@@ -751,3 +751,19 @@ fn prs_human_output_neutralises_terminal_escapes() {
         "evil \u{1b}]0;pwned\u{7} title"
     );
 }
+
+#[test]
+fn git_env_from_a_hook_does_not_redirect_jig() {
+    let fx = fixture();
+    let other = fixture();
+    git(&other.work, &["switch", "-q", "-c", "elsewhere"]);
+    git(&fx.work, &["switch", "-q", "-c", "here"]);
+    let out = jig(&fx.work)
+        .env("GIT_DIR", other.work.join(".git"))
+        .env("GIT_WORK_TREE", &other.work)
+        .env("GIT_INDEX_FILE", other.work.join(".git/index"))
+        .args(["--json", "status"])
+        .output()
+        .unwrap();
+    assert_eq!(json(&out)["branch"], "here");
+}

@@ -131,9 +131,19 @@ pub fn write_report(
     Ok(())
 }
 
+/// A `git` command that ignores GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE from our environment
+/// (set when we run inside a git hook), so it acts on the repo at its cwd.
+pub fn git_cmd() -> Command {
+    let mut c = Command::new("git");
+    c.env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    c
+}
+
 /// Run `git` in `cwd` and return trimmed stdout; the error carries git's stderr.
 pub fn git(args: &[&str], cwd: &std::path::Path) -> Result<String> {
-    let out = Command::new("git")
+    let out = git_cmd()
         .args(args)
         .current_dir(cwd)
         .output()

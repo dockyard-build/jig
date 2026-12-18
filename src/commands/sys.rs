@@ -727,7 +727,7 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
         // The trust key is the repo's shared .git directory. Prune is repo-wide: it also forgets
         // any other worktree git sees as gone, not only the entries dropped above.
         if Path::new(&key).is_dir() {
-            let ok = Command::new("git")
+            let ok = crate::util::git_cmd()
                 .arg("--git-dir")
                 .arg(&key)
                 .args(["worktree", "prune"])

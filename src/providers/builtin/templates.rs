@@ -198,7 +198,7 @@ impl Provider for Git {
             } => {
                 let tmp = TmpDir::new()?;
                 let repo = tmp.0.join("repo");
-                let mut cmd = Command::new("git");
+                let mut cmd = crate::util::git_cmd();
                 cmd.args(["clone", "--depth", "1"]);
                 if req.context.json || !std::io::stdin().is_terminal() {
                     cmd.env("GIT_TERMINAL_PROMPT", "0"); // no credential prompt without a terminal
