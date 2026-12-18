@@ -1,6 +1,7 @@
 # Makefile for Jig CLI
 
 BINARY_NAME = jig
+CRATE_NAME = jig-cli
 CARGO_BIN_PATH = ~/.cargo/bin/$(BINARY_NAME)
 
 .PHONY: build release install uninstall run clean rebuild win mac version
@@ -19,7 +20,7 @@ install:
 
 # Uninstall globally
 uninstall:
-	cargo uninstall $(BINARY_NAME)
+	cargo uninstall $(CRATE_NAME)
 
 # Run with CLI args like: make run ARGS="help"
 run:
