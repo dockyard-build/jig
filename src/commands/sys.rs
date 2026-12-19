@@ -500,7 +500,7 @@ fn render(
             ]
         })
         .collect();
-    out += &indent(ui::table(p, &["used", "", "free", "total", "mount"], &rows));
+    out += &indent(ui::table(p, &["", "used", "free", "total", "mount"], &rows));
     let g = |k: &str| m.memory[k].as_u64().unwrap_or(0) as f64;
     let load: Vec<String> = m.cpu["load_average"]
         .as_array()

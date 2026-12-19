@@ -161,7 +161,7 @@ fn ls(ctx: &Ctx) -> Result<()> {
             })
             .collect();
         format!(
-            "{}\n\n{}\n",
+            "{}\n{}\n",
             p.title("plugins", &list.len().to_string()),
             ui::indent(&ui::table(p, &["name", "version", "about", "path"], &rows))
         )

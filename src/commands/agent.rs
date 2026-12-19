@@ -650,7 +650,7 @@ fn ls(ctx: &Ctx, project: &Project) -> Result<()> {
     emit(ctx, &json!({ "agents": rows }), || {
         let p = Paint::out();
         if rows.is_empty() {
-            return format!("{}\n", p.dim("no agents"));
+            return format!("{}\n", p.title("agents", "none running"));
         }
         let cells: Vec<Vec<String>> = rows
             .iter()

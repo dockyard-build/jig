@@ -128,6 +128,9 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                     .iter()
                     .map(|(k, (v, s))| vec![k.clone(), display(v), p.dim(&source_name(*s))])
                     .collect();
+                if rows.is_empty() {
+                    return format!("{}\n", p.title("config", "nothing set"));
+                }
                 let t = ui::table(p, &["key", "value", "source"], &rows);
                 format!(
                     "{}\n{}\n",

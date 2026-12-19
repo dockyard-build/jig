@@ -120,7 +120,7 @@ fn ls(ctx: &Ctx, kind: Option<Kind>) -> Result<()> {
             })
             .collect();
         format!(
-            "{}\n\n{}\n",
+            "{}\n{}\n",
             p.title("providers", &rows.len().to_string()),
             ui::indent(&ui::table(p, &["kind", "name", "origin", "path"], &cells))
         )
