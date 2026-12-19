@@ -1,3 +1,4 @@
+use predicates::prelude::*;
 use std::process::Command as Std;
 
 use assert_cmd::Command;
@@ -58,13 +59,14 @@ fn bare_json_is_one_document_with_the_home_fields() {
 }
 
 #[test]
-fn bare_non_tty_prints_help_and_exits_0() {
+fn bare_non_tty_prints_the_commands_plain_and_exits_0() {
     let dir = repo();
     jig(dir.path())
         .assert()
         .success()
-        .stdout(predicates::str::contains("Usage:"))
-        .stdout(predicates::str::contains("config"));
+        .stdout(predicates::str::contains("Daily"))
+        .stdout(predicates::str::contains("config"))
+        .stdout(predicates::str::contains("\x1b").not());
 }
 
 #[test]

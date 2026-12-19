@@ -5,13 +5,12 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::Result;
-use clap::CommandFactory;
 use serde_json::{Value, json};
 
-use crate::cli::Cli;
 use crate::commands::{agent, doctor, ports, status};
 use crate::output::{Ctx, capture, emit};
 use crate::paths;
+use crate::ui::Paint;
 use crate::util::printable;
 
 /// Longest the doctor checks may hold the home screen up.
@@ -91,27 +90,77 @@ pub fn data(ctx: &Ctx) -> Value {
     })
 }
 
-fn render(d: &Value) -> String {
-    let mut s = String::new();
-    match d["project"]["name"].as_str() {
-        Some(name) => {
-            s += &format!("{name}  {}\n", d["project"]["root"].as_str().unwrap_or(""));
-            let b = &d["branch"];
-            s += &format!(
-                "branch  {}",
-                printable(b["name"].as_str().unwrap_or("(detached HEAD)"))
-            );
-            if let (Some(a), Some(bh)) = (b["ahead"].as_u64(), b["behind"].as_u64()) {
-                s += &format!("  ahead {a}, behind {bh}");
-            }
-            s.push('\n');
-        }
-        None => s += "not in a git repository\n",
+/// The mark: a block-letter J, drawn in the accent colour.
+const LOGO: [&str; 6] = [
+    "  ██████",
+    "      ██",
+    "      ██",
+    "██    ██",
+    "██    ██",
+    " ██████ ",
+];
+
+/// Commands by what you're doing. `every_command_has_a_group` keeps this in step with the CLI.
+const GROUPS: [(&str, &[&str]); 6] = [
+    (
+        "Daily",
+        &[
+            "status", "save", "sync", "pull", "branch", "wt", "run", "open",
+        ],
+    ),
+    ("Agents", &["agent", "ports", "reclaim", "mcp"]),
+    (
+        "Ship",
+        &["check", "build", "test", "deploy", "pr", "prs", "ci"],
+    ),
+    (
+        "Project",
+        &["start", "clone", "mkcd", "clean", "env", "trust"],
+    ),
+    ("Machine", &["sys", "guard", "doctor", "install", "perf"]),
+    (
+        "Setup",
+        &[
+            "init",
+            "config",
+            "plugin",
+            "provider",
+            "completions",
+            "upgrade",
+        ],
+    ),
+];
+
+/// `(label, value)` lines beside the logo: where you are and what needs attention.
+fn context(d: &Value) -> Vec<(&'static str, String)> {
+    let mut rows = vec![];
+    if d.is_null() {
+        return rows;
     }
-    let agents = d["agents"].as_array().cloned().unwrap_or_default();
-    if !agents.is_empty() {
-        let list: Vec<String> = agents
-            .iter()
+    let Some(name) = d["project"]["name"].as_str() else {
+        rows.push(("project", "none here, clone or start one".to_string()));
+        return rows;
+    };
+    rows.push(("project", printable(name).into_owned()));
+    let b = &d["branch"];
+    let mut branch = printable(b["name"].as_str().unwrap_or("(detached HEAD)")).into_owned();
+    match (b["ahead"].as_u64(), b["behind"].as_u64()) {
+        (Some(0), Some(0)) => branch += "  up to date",
+        (Some(a), Some(bh)) => {
+            let mut parts = vec![];
+            if a > 0 {
+                parts.push(format!("{a} ahead"));
+            }
+            if bh > 0 {
+                parts.push(format!("{bh} behind"));
+            }
+            branch += &format!("  {}", parts.join(", "));
+        }
+        _ => {}
+    }
+    rows.push(("branch", branch));
+    let agents: Vec<String> = d["agents"].as_array().map_or(vec![], |l| {
+        l.iter()
             .map(|a| {
                 format!(
                     "{} ({})",
@@ -119,24 +168,85 @@ fn render(d: &Value) -> String {
                     printable(a["status"].as_str().unwrap_or("?"))
                 )
             })
-            .collect();
-        s += &format!("agents  {}\n", list.join(", "));
+            .collect()
+    });
+    if !agents.is_empty() {
+        rows.push(("agents", agents.join(", ")));
     }
     let ports: Vec<String> = d["ports"]
         .as_array()
         .map(|l| l.iter().map(|p| p["port"].to_string()).collect())
         .unwrap_or_default();
     if !ports.is_empty() {
-        s += &format!("ports   {}\n", ports.join(", "));
+        rows.push(("ports", ports.join(", ")));
     }
     let n = d["warnings"].as_array().map_or(0, Vec::len);
     if n > 0 {
-        s += &format!(
-            "doctor  {n} warning{} (run `{} doctor`)\n",
-            if n == 1 { "" } else { "s" },
-            crate::brand::BIN
-        );
+        rows.push((
+            "doctor",
+            format!("{n} warning{}", if n == 1 { "" } else { "s" }),
+        ));
     }
+    rows
+}
+
+/// The one command most worth running next.
+fn next(d: &Value) -> String {
+    let bin = crate::brand::BIN;
+    if d["warnings"].as_array().is_some_and(|w| !w.is_empty()) {
+        format!("{bin} doctor")
+    } else if d["project"]["name"].is_null() {
+        format!("{bin} clone <repo>  or  {bin} start <stack> <dir>")
+    } else if d["branch"]["behind"].as_u64().is_some_and(|n| n > 0) {
+        format!("{bin} pull")
+    } else if d["agents"].as_array().is_some_and(|a| !a.is_empty()) {
+        format!("{bin} agent ls")
+    } else {
+        format!("{bin} status")
+    }
+}
+
+fn render(d: &Value, plugins: &[String], color: bool) -> String {
+    let p = Paint(color);
+    let bin = crate::brand::BIN;
+    let mut side = vec![
+        format!("{} {}", p.bold(bin), p.dim(env!("CARGO_PKG_VERSION"))),
+        p.dim("run your dev life from the terminal"),
+        String::new(),
+    ];
+    for (label, value) in context(d) {
+        side.push(format!("{}  {value}", p.dim(&format!("{label:<8}"))));
+    }
+    let width = LOGO[0].chars().count();
+    let mut s = String::from("\n");
+    for i in 0..LOGO.len().max(side.len()) {
+        let logo = LOGO.get(i).map_or(" ".repeat(width), |l| p.accent(l));
+        let text = side.get(i).map_or("", String::as_str);
+        s += format!("  {logo}    {text}").trim_end();
+        s.push('\n');
+    }
+    s.push('\n');
+    let dot = p.dim(" · ");
+    let mut groups: Vec<(&str, String)> = GROUPS
+        .iter()
+        .map(|(name, cmds)| (*name, cmds.join(&dot)))
+        .collect();
+    if !plugins.is_empty() {
+        groups.push(("Plugins", plugins.join(&dot)));
+    }
+    for (name, cmds) in groups {
+        s += &format!("  {}  {cmds}\n", p.accent(&format!("{name:<8}")));
+    }
+    if !d.is_null() {
+        s += &format!("\n  {}\n", p.next(&next(d)));
+    }
+    s += &format!(
+        "\n  {}\n",
+        p.dim(&format!(
+            "Run {bin} <command> --help for options, {bin} --help for everything.  Docs: {}",
+            crate::brand::REPO_URL
+        ))
+    );
     s
 }
 
@@ -144,17 +254,22 @@ pub fn run(ctx: &Ctx) -> Result<()> {
     if ctx.json {
         return emit(ctx, &data(ctx), String::new);
     }
-    if std::io::stdout().is_terminal() {
-        println!("{}", render(&data(ctx)));
-    }
-    Cli::command().print_help()?;
-    println!();
+    let tty = std::io::stdout().is_terminal();
+    // Off a terminal the probes cost time nobody sees: show the commands only.
+    let d = if tty { data(ctx) } else { Value::Null };
+    let plugins: Vec<String> = crate::plugins::discover()
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    print!("{}", render(&d, &plugins, crate::ui::stdout_color()));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::Cli;
+    use clap::CommandFactory;
 
     #[test]
     fn render_summarises_everything() {
@@ -165,19 +280,47 @@ mod tests {
             "ports": [{"port": 3000}],
             "warnings": ["tmux: install tmux"],
         });
-        let s = render(&d);
+        let s = render(&d, &["deploy-aws".into()], false);
         for want in [
-            "app  /x/app",
-            "main  ahead 1, behind 0",
+            "app",
+            "main  1 ahead",
             "fix (running)",
             "3000",
-            "1 warning ",
+            "1 warning",
+            "Daily     status · save",
+            "Plugins   deploy-aws",
+            "Next: jig doctor",
         ] {
             assert!(s.contains(want), "{want} in {s}");
         }
+        assert!(!s.contains('\x1b'), "no colour when off");
+        let empty = json!({"project": null, "agents": [], "ports": [], "warnings": []});
+        let s = render(&empty, &[], false);
         assert!(
-            render(&json!({"project": null, "agents": [], "ports": [], "warnings": []}))
-                .starts_with("not in a git")
+            s.contains("none here") && s.contains("Next: jig clone <repo>"),
+            "{s}"
         );
+        assert!(render(&empty, &[], true).contains("\x1b[38;5;43m"));
+    }
+
+    #[test]
+    fn every_command_has_a_group() {
+        let grouped: Vec<&str> = GROUPS.iter().flat_map(|(_, c)| c.iter().copied()).collect();
+        for c in Cli::command().get_subcommands() {
+            if c.is_hide_set() || c.get_name() == "help" {
+                continue;
+            }
+            assert!(
+                grouped.contains(&c.get_name()),
+                "{} has no group",
+                c.get_name()
+            );
+        }
+        for g in &grouped {
+            assert!(
+                Cli::command().find_subcommand(g).is_some(),
+                "{g} isn't a command"
+            );
+        }
     }
 }

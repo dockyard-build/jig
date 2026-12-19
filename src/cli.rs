@@ -13,8 +13,28 @@ use crate::commands::{
     trust, upgrade, wt,
 };
 
+/// `--help` in the same look as the home screen: accent headings, plain commands, dim placeholders.
+fn help_styles() -> clap::builder::Styles {
+    use clap::builder::styling::{Ansi256Color, Color, Style};
+    let accent = Style::new().fg_color(Some(Color::Ansi256(Ansi256Color(43))));
+    clap::builder::Styles::styled()
+        .header(accent)
+        .usage(accent)
+        .literal(Style::new().bold())
+        .placeholder(Style::new().dimmed())
+        .valid(accent)
+        .invalid(
+            Style::new().fg_color(Some(Color::Ansi(clap::builder::styling::AnsiColor::Yellow))),
+        )
+        .error(
+            Style::new()
+                .fg_color(Some(Color::Ansi(clap::builder::styling::AnsiColor::Red)))
+                .bold(),
+        )
+}
+
 #[derive(Parser)]
-#[command(name = crate::brand::BIN, version, about = "Run your dev life from the terminal")]
+#[command(name = crate::brand::BIN, version, about = "Run your dev life from the terminal", styles = help_styles())]
 pub struct Cli {
     /// Print machine-readable JSON on stdout (errors included)
     #[arg(long, global = true)]

@@ -18,6 +18,7 @@ pub mod reclaim;
 pub mod state;
 pub mod toolchain;
 pub mod trust;
+pub mod ui;
 pub mod update;
 pub mod util;
 pub mod worktree;
