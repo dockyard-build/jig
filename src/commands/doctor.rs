@@ -15,6 +15,7 @@ use crate::output::{Ctx, cancelled, confirm, emit};
 use crate::paths;
 use crate::toolchain;
 use crate::trust::{self, TrustStatus};
+use crate::ui::Paint;
 use crate::util::stdout_within;
 
 #[derive(Debug, Clone, Serialize)]
@@ -273,28 +274,59 @@ pub struct Opts {
 }
 
 fn render(checks: &[Check]) -> String {
-    let mut s = String::new();
+    let p = Paint::out();
+    let (bad, warn) = (
+        checks.iter().filter(|c| !c.ok).count(),
+        checks.iter().filter(|c| c.is_warning()).count(),
+    );
+    let detail = match (bad, warn) {
+        (0, 0) => "all good".to_string(),
+        (0, w) => format!("{w} warning{}", plural(w)),
+        (b, 0) => format!("{b} failing"),
+        (b, w) => format!("{b} failing, {w} warning{}", plural(w)),
+    };
+    let mut s = format!("{}\n", p.title("doctor", &detail));
+    let width = checks
+        .iter()
+        .map(|c| c.name.chars().count())
+        .max()
+        .unwrap_or(0);
     for c in checks {
         let mark = if !c.ok {
-            "FAIL"
+            p.mark_bad()
         } else if c.is_warning() {
-            "warn"
+            p.mark_warn()
         } else {
-            "ok  "
+            p.mark_ok()
         };
-        s += &format!("{mark} {}", c.name);
+        let mut note = vec![];
         if let Some(f) = c.found.as_deref().filter(|f| !f.is_empty()) {
-            s += &format!(" {f}");
+            note.push(f.to_string());
         }
         if let Some(w) = &c.wanted {
-            s += &format!(" (wanted {w})");
+            note.push(format!("(wanted {w})"));
+        }
+        let mut line = format!("  {mark} {:<width$}", c.name);
+        if !note.is_empty() {
+            line += &format!("  {}", note.join(" "));
         }
         if let Some(fix) = &c.fix {
-            s += &format!(" -> {fix}");
+            line += &format!("  {}", p.dim(&format!("-> {fix}")));
         }
+        s += line.trim_end();
         s.push('\n');
     }
+    if bad + warn > 0 {
+        s += &format!(
+            "\n  {}\n",
+            p.next(&format!("{} doctor --fix", crate::brand::BIN))
+        );
+    }
     s
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 fn exit(ok: bool) -> ExitCode {
@@ -326,8 +358,8 @@ struct Unfixable {
     reason: String,
 }
 
-fn plan_text(plan: &[(Check, toolchain::Install)], unfixable: &[Unfixable]) -> String {
-    let mut s = String::new();
+fn plan_text(p: Paint, plan: &[(Check, toolchain::Install)], unfixable: &[Unfixable]) -> String {
+    let mut s = format!("{}\n", p.title("doctor --fix", "plan"));
     for (c, i) in plan {
         let cmds: Vec<String> = i
             .steps
@@ -336,19 +368,27 @@ fn plan_text(plan: &[(Check, toolchain::Install)], unfixable: &[Unfixable]) -> S
             .collect();
         let wanted = c.wanted.as_deref().unwrap_or("any version");
         s += &format!(
-            "{} ({wanted}) with {}: {}\n",
+            "  {} {} ({wanted}) with {}: {}\n",
+            p.mark_warn(),
             c.name,
             i.name,
             cmds.join(" && ")
         );
     }
-    s + &unfixable_text(unfixable)
+    s + &unfixable_text(p, unfixable)
 }
 
-fn unfixable_text(unfixable: &[Unfixable]) -> String {
+fn unfixable_text(p: Paint, unfixable: &[Unfixable]) -> String {
     unfixable
         .iter()
-        .map(|u| format!("not fixable automatically: {}: {}\n", u.name, u.reason))
+        .map(|u| {
+            format!(
+                "  {} {}: not fixable automatically, {}\n",
+                p.mark_bad(),
+                u.name,
+                u.reason
+            )
+        })
         .collect()
 }
 
@@ -407,13 +447,23 @@ fn fix(ctx: &Ctx, dry_run: bool) -> Result<ExitCode> {
         emit(
             ctx,
             &serde_json::json!({ "plan": plan_json, "not_fixable": unfixable }),
-            || plan_text(&plan, &unfixable),
+            || {
+                let p = Paint::out();
+                let mut s = plan_text(p, &plan, &unfixable);
+                if !plan.is_empty() {
+                    s += &format!(
+                        "\n  {}\n",
+                        p.next(&format!("{} doctor --fix", crate::brand::BIN))
+                    );
+                }
+                s
+            },
         )?;
         return Ok(ExitCode::SUCCESS);
     }
     if !plan.is_empty() {
         if ctx.interactive && !ctx.yes {
-            eprint!("{}", plan_text(&plan, &unfixable));
+            eprint!("{}", plan_text(Paint::err(), &plan, &unfixable));
         }
         if !confirm(ctx, "Run these")? {
             return Err(cancelled());
@@ -421,7 +471,10 @@ fn fix(ctx: &Ctx, dry_run: bool) -> Result<ExitCode> {
     }
     let mut results = vec![];
     for (c, i) in &plan {
-        eprintln!("Installing {} with {}...", c.name, i.name);
+        eprintln!(
+            "{}",
+            Paint::err().dim(&format!("Installing {} with {}...", c.name, i.name))
+        );
         results.push(match i.run() {
             Ok(()) => serde_json::json!({ "tool": c.name, "ok": true }),
             Err(e) => {
@@ -438,15 +491,19 @@ fn fix(ctx: &Ctx, dry_run: bool) -> Result<ExitCode> {
             "checks": checks, "ok": ok,
         }),
         || {
+            let p = Paint::out();
             let mut s = String::new();
             for r in &results {
                 let tool = r["tool"].as_str().unwrap_or("");
                 match r["error"].as_str() {
-                    None => s += &format!("installed {tool}\n"),
-                    Some(e) => s += &format!("failed {tool}: {e}\n"),
+                    None => s += &format!("{} installed {tool}\n", p.mark_ok()),
+                    Some(e) => s += &format!("{} failed {tool}: {e}\n", p.mark_bad()),
                 }
             }
-            s + &unfixable_text(&unfixable) + &render(&checks)
+            if !s.is_empty() {
+                s.push('\n');
+            }
+            s + &unfixable_text(p, &unfixable) + &render(&checks)
         },
     )?;
     Ok(exit(ok))

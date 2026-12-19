@@ -110,6 +110,14 @@ pub fn table(p: Paint, header: &[&str], rows: &[Vec<String>]) -> String {
     out.join("\n")
 }
 
+/// Indent every line of a block two spaces, as body content sits under a title.
+pub fn indent(s: &str) -> String {
+    s.lines()
+        .map(|l| format!("  {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Characters a terminal shows: escape sequences don't count.
 pub fn visible_len(s: &str) -> usize {
     let mut n = 0;

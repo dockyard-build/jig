@@ -4,6 +4,7 @@ use serde_json::json;
 
 use crate::git;
 use crate::output::{Ctx, JigError, cancelled, confirm, emit};
+use crate::ui::Paint;
 use crate::util::git as run_git;
 
 #[derive(Subcommand)]
@@ -57,7 +58,14 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 return emit(
                     ctx,
                     &json!({"dry_run": true, "would_create": name, "from": from}),
-                    || format!("would create {name} from {from}\n"),
+                    || {
+                        let p = Paint::out();
+                        format!(
+                            "{}\n  {name} from {from}\n\n  {}\n",
+                            p.title("branch new", "dry run"),
+                            p.next(&format!("{} branch new {name}", crate::brand::BIN))
+                        )
+                    },
                 );
             }
             run_git(&["switch", "-c", &name, &from], &root)?;
@@ -107,11 +115,26 @@ fn clean(ctx: &Ctx, root: &std::path::Path, dry_run: bool) -> Result<()> {
 
     if dry_run {
         return emit(ctx, &json!({"would_delete": names}), || {
-            names.iter().map(|n| format!("{n}\n")).collect()
+            let p = Paint::out();
+            if names.is_empty() {
+                return format!("{}\n", p.title("branch clean", "nothing to delete"));
+            }
+            let mut s = format!(
+                "{}\n",
+                p.title("branch clean", &format!("would delete {}", names.len()))
+            );
+            for n in &names {
+                s += &format!("  {n}\n");
+            }
+            s += &format!(
+                "\n  {}\n",
+                p.next(&format!("{} branch clean", crate::brand::BIN))
+            );
+            s
         });
     }
     if doomed.is_empty() {
-        eprintln!("nothing to clean");
+        eprintln!("{}", Paint::err().dim("nothing to clean"));
         return emit(ctx, &json!({"deleted": names, "kept": kept}), String::new);
     }
     if ctx.interactive && !ctx.yes {
@@ -131,12 +154,16 @@ fn clean(ctx: &Ctx, root: &std::path::Path, dry_run: bool) -> Result<()> {
         ) {
             Ok(_) => deleted.push(c.name.clone()),
             Err(e) => {
-                eprintln!("kept {}: {e:#}", c.name);
+                eprintln!("{} kept {}: {e:#}", Paint::err().mark_warn(), c.name);
                 kept.push(c.name.clone());
             }
         }
     }
     emit(ctx, &json!({"deleted": deleted, "kept": kept}), || {
-        deleted.iter().map(|n| format!("deleted {n}\n")).collect()
+        let p = Paint::out();
+        deleted
+            .iter()
+            .map(|n| format!("{} deleted {n}\n", p.mark_ok()))
+            .collect()
     })
 }

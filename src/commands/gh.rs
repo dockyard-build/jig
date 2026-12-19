@@ -1,6 +1,5 @@
 //! Commands backed by the GitHub CLI: pr, prs, ci.
 
-use std::fmt::Write;
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
@@ -9,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::git;
 use crate::output::{Ctx, JigError, emit};
+use crate::ui::{self, Paint};
 use crate::util::{git as run_git, printable};
 
 #[derive(Args)]
@@ -50,7 +50,15 @@ pub fn pr(ctx: &Ctx, o: PrOpts) -> Result<()> {
         return emit(
             ctx,
             &json!({"dry_run": true, "branch": branch, "base": base, "draft": o.draft}),
-            || format!("would push {branch} and open a PR against {base}\n"),
+            || {
+                let p = Paint::out();
+                format!(
+                    "{}\n  push {branch}, open a PR against {base}{}\n\n  {}\n",
+                    p.title("pr", "dry run"),
+                    if o.draft { " as a draft" } else { "" },
+                    p.next(&format!("{} pr", crate::brand::BIN))
+                )
+            },
         );
     }
     let (url, created) = push_and_open(&root, &branch, &base, o.draft)?;
@@ -67,7 +75,7 @@ pub fn push_and_open(
     base: &str,
     draft: bool,
 ) -> Result<(String, bool)> {
-    eprintln!("pushing {branch}");
+    eprintln!("{}", Paint::err().dim(&format!("pushing {branch}")));
     run_git(&["push", "-u", "origin", branch], root)?;
     if let Some(url) = git::open_pr(root, branch) {
         return Ok((url, false));
@@ -138,23 +146,36 @@ pub fn prs(ctx: &Ctx) -> Result<()> {
     )?;
     let list: Value = serde_json::from_str(&out)?;
     emit(ctx, &json!({"prs": list}), || {
-        let mut s = String::new();
-        for p in list.as_array().into_iter().flatten() {
-            let draft = if p["isDraft"] == true { " (draft)" } else { "" };
-            let _ = writeln!(
-                s,
-                "#{:<5} {:<8} {}{}  [{}]",
-                p["number"],
-                rollup(&p["statusCheckRollup"]),
-                printable(p["title"].as_str().unwrap_or("")),
-                draft,
-                printable(p["headRefName"].as_str().unwrap_or(""))
-            );
+        let u = Paint::out();
+        let prs = list.as_array().map_or(&[][..], Vec::as_slice);
+        if prs.is_empty() {
+            return format!("{}\n", u.title("prs", "none open"));
         }
-        if s.is_empty() {
-            s.push_str("no open PRs\n");
-        }
-        s
+        let rows: Vec<Vec<String>> = prs
+            .iter()
+            .map(|p| {
+                let draft = if p["isDraft"] == true { " (draft)" } else { "" };
+                let checks = rollup(&p["statusCheckRollup"]);
+                let shown = match checks {
+                    "passing" => format!("{} {checks}", u.mark_ok()),
+                    "failing" => format!("{} {checks}", u.mark_bad()),
+                    "pending" => format!("{} {checks}", u.mark_warn()),
+                    _ => format!("  {checks}"),
+                };
+                vec![
+                    format!("#{}", p["number"]),
+                    shown,
+                    format!("{}{draft}", printable(p["title"].as_str().unwrap_or(""))),
+                    printable(p["headRefName"].as_str().unwrap_or("")).into_owned(),
+                ]
+            })
+            .collect();
+        let t = ui::table(u, &["pr", "checks", "title", "branch"], &rows);
+        format!(
+            "{}\n{}\n",
+            u.title("prs", &format!("{} open", prs.len())),
+            ui::indent(&t)
+        )
     })
 }
 
@@ -228,20 +249,35 @@ pub fn ci(ctx: &Ctx, target: Option<String>) -> Result<ExitCode> {
         .iter()
         .any(|c| failed(c["state"].as_str().unwrap_or("")));
     emit(ctx, &json!({"checks": checks, "ok": ok}), || {
-        let mut s = String::new();
-        for c in &checks {
-            let _ = writeln!(
-                s,
-                "{:<10} {}  {}",
-                printable(c["state"].as_str().unwrap_or("")),
-                printable(c["name"].as_str().unwrap_or("")),
-                printable(c["link"].as_str().unwrap_or(""))
-            );
+        let u = Paint::out();
+        if checks.is_empty() {
+            return format!("{}\n", u.title("ci", "no checks found"));
         }
-        if s.is_empty() {
-            s.push_str("no checks found\n");
-        }
-        s
+        let rows: Vec<Vec<String>> = checks
+            .iter()
+            .map(|c| {
+                let state = c["state"].as_str().unwrap_or("");
+                let mark = if failed(state) {
+                    u.mark_bad()
+                } else if matches!(
+                    state.to_uppercase().as_str(),
+                    "SUCCESS" | "COMPLETED" | "SKIPPED" | "NEUTRAL" | "PASS"
+                ) {
+                    u.mark_ok()
+                } else {
+                    u.mark_warn()
+                };
+                vec![
+                    mark,
+                    printable(c["name"].as_str().unwrap_or("")).into_owned(),
+                    printable(state).into_owned(),
+                    u.dim(&printable(c["link"].as_str().unwrap_or(""))),
+                ]
+            })
+            .collect();
+        let t = ui::table(u, &["", "check", "state", "link"], &rows);
+        let detail = if ok { "passing" } else { "failing" };
+        format!("{}\n{}\n", u.title("ci", detail), ui::indent(&t))
     })?;
     Ok(ExitCode::from(if ok { 0 } else { 1 }))
 }

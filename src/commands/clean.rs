@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::output::{Ctx, JigError, cancelled, confirm, emit};
 use crate::paths;
+use crate::ui::Paint;
 use crate::util::{git, human_bytes};
 
 /// Artifact directories looked for at the top level of the project, each with the file that must
@@ -44,10 +45,16 @@ pub fn run(ctx: &Ctx, dry_run: bool) -> Result<()> {
     }
     let found = kept;
     let total: u64 = found.iter().map(|(_, s)| s).sum();
-    let listing = || -> String {
+    let listing = |p: Paint| -> String {
         found
             .iter()
-            .map(|(p, s)| format!("{:>10}  {}\n", human_bytes(*s as f64), p.display()))
+            .map(|(path, s)| {
+                format!(
+                    "  {}  {}\n",
+                    p.dim(&format!("{:>10}", human_bytes(*s as f64))),
+                    path.display()
+                )
+            })
             .collect()
     };
     let items: Vec<_> = found
@@ -60,20 +67,27 @@ pub fn run(ctx: &Ctx, dry_run: bool) -> Result<()> {
             ctx,
             &json!({ "dry_run": true, "would_remove": items, "bytes": total }),
             || {
+                let p = Paint::out();
                 if found.is_empty() {
-                    return "Nothing to clean\n".into();
+                    return format!("{}\n", p.title("clean", "nothing to clean"));
                 }
-                format!("{}would free {}\n", listing(), human_bytes(total as f64))
+                format!(
+                    "{}\n{}\n  {}\n\n  {}\n",
+                    p.title("clean", "dry run"),
+                    listing(p),
+                    p.dim(&format!("would free {}", human_bytes(total as f64))),
+                    p.next(&format!("{} clean", crate::brand::BIN))
+                )
             },
         );
     }
     if found.is_empty() {
         return emit(ctx, &json!({ "removed": [], "freed_bytes": 0 }), || {
-            "Nothing to clean\n".into()
+            format!("{}\n", Paint::out().title("clean", "nothing to clean"))
         });
     }
     if ctx.interactive && !ctx.yes {
-        eprint!("{}", listing());
+        eprint!("{}", listing(Paint::err()));
     }
     if !confirm(
         ctx,
@@ -95,7 +109,13 @@ pub fn run(ctx: &Ctx, dry_run: bool) -> Result<()> {
     emit(
         ctx,
         &json!({ "removed": removed, "freed_bytes": total }),
-        || format!("Removed {}\n", human_bytes(total as f64)),
+        || {
+            format!(
+                "{} removed {}\n",
+                Paint::out().mark_ok(),
+                human_bytes(total as f64)
+            )
+        },
     )
 }
 

@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::git::{self, ChangeKind};
 use crate::output::{Ctx, JigError, emit};
+use crate::ui::Paint;
 use crate::util::git as run_git;
 
 const TYPES: [&str; 8] = [
@@ -43,11 +44,25 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
 
     if o.dry_run {
         return emit(ctx, &json!({"dry_run": true, "files": files}), || {
-            files.iter().map(|f| format!("{f}\n")).collect()
+            let p = Paint::out();
+            let mut s = format!(
+                "{}\n",
+                p.title("save", &format!("would stage {}", count(files.len())))
+            );
+            for f in &files {
+                s += &format!("  {f}\n");
+            }
+            if !files.is_empty() {
+                s += &format!(
+                    "\n  {}\n",
+                    p.next(&format!("{} save \"<message>\"", crate::brand::BIN))
+                );
+            }
+            s
         });
     }
     if files.is_empty() {
-        eprintln!("nothing to commit");
+        eprintln!("{}", Paint::err().dim("nothing to commit"));
         return emit(ctx, &json!({"committed": false}), String::new);
     }
 
@@ -71,12 +86,19 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         ctx,
         &json!({"committed": true, "sha": sha, "message": message, "files": n}),
         || {
+            let p = Paint::out();
             format!(
-                "[{sha}] {message} ({n} file{})\n",
-                if n == 1 { "" } else { "s" }
+                "{} {}  {}\n",
+                p.mark_ok(),
+                p.bold(&message),
+                p.dim(&format!("{sha} · {}", count(n)))
             )
         },
     )
+}
+
+fn count(n: usize) -> String {
+    format!("{n} file{}", if n == 1 { "" } else { "s" })
 }
 
 pub fn format_message(kind: &str, scope: &str, summary: &str) -> String {
@@ -103,7 +125,10 @@ fn prompt_message(input: &mut impl BufRead) -> Result<String> {
         if TYPES.contains(&k.as_str()) {
             break k;
         }
-        eprintln!("pick one of: {}", TYPES.join(", "));
+        eprintln!(
+            "{}",
+            Paint::err().dim(&format!("pick one of: {}", TYPES.join(", ")))
+        );
     };
     let scope = ask(input, "Scope (optional): ")?;
     let summary = loop {

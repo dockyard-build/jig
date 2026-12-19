@@ -5,6 +5,7 @@ use serde_json::json;
 use crate::output::{Ctx, JigError, cancelled, confirm, emit};
 use crate::paths;
 use crate::ports::{self, Listener};
+use crate::ui::{self, Paint};
 use crate::util::printable;
 use crate::worktree;
 
@@ -93,22 +94,33 @@ fn list(ctx: &Ctx, project: &paths::Project, all: bool) -> Result<()> {
         })).collect::<Vec<_>>(),
     });
     emit(ctx, &doc, || {
-        let mut s = String::from("PORT\tPID\tPROCESS\tWORKTREE\tCWD\n");
-        for (l, o) in &rows {
-            s += &format!(
-                "{}\t{}\t{}\t{}\t{}\n",
-                l.port,
-                l.pid,
-                printable(&l.process),
-                printable(o.as_deref().unwrap_or("-")),
-                printable(
-                    &l.cwd
-                        .as_ref()
-                        .map_or("-".into(), |c| c.display().to_string())
-                )
-            );
+        let p = Paint::out();
+        if rows.is_empty() {
+            return format!("{}\n", p.title("ports", "none listening"));
         }
-        s
+        let cells: Vec<Vec<String>> = rows
+            .iter()
+            .map(|(l, o)| {
+                vec![
+                    l.port.to_string(),
+                    l.pid.to_string(),
+                    printable(&l.process).into_owned(),
+                    printable(o.as_deref().unwrap_or("-")).into_owned(),
+                    printable(
+                        &l.cwd
+                            .as_ref()
+                            .map_or("-".into(), |c| c.display().to_string()),
+                    )
+                    .into_owned(),
+                ]
+            })
+            .collect();
+        let t = ui::table(p, &["port", "pid", "process", "worktree", "cwd"], &cells);
+        format!(
+            "{}\n{}\n",
+            p.title("ports", &format!("{} listening", rows.len())),
+            ui::indent(&t)
+        )
     })
 }
 
@@ -131,16 +143,19 @@ fn free(ctx: &Ctx, project: &paths::Project, port: u32, dry_run: bool) -> Result
     let blocks = ports::blocks(project)?;
     for l in &found {
         eprintln!(
-            "{} (pid {}) on port {}, cwd {}, worktree {}",
-            printable(&l.process),
-            l.pid,
-            l.port,
-            printable(
-                &l.cwd
-                    .as_ref()
-                    .map_or("-".into(), |c| c.display().to_string())
-            ),
-            printable(ports::owner(l, &wts, &blocks).unwrap_or("-"))
+            "{}",
+            Paint::err().dim(&format!(
+                "{} (pid {}) on port {}, cwd {}, worktree {}",
+                printable(&l.process),
+                l.pid,
+                l.port,
+                printable(
+                    &l.cwd
+                        .as_ref()
+                        .map_or("-".into(), |c| c.display().to_string())
+                ),
+                printable(ports::owner(l, &wts, &blocks).unwrap_or("-"))
+            ))
         );
     }
     for p in &pids {
@@ -148,7 +163,13 @@ fn free(ctx: &Ctx, project: &paths::Project, port: u32, dry_run: bool) -> Result
     }
     if dry_run {
         return emit(ctx, &json!({ "would_kill": pids }), || {
-            format!("would stop {} process(es)\n", pids.len())
+            let p = Paint::out();
+            format!(
+                "{} would stop {} process(es) on port {port}\n\n  {}\n",
+                p.mark_warn(),
+                pids.len(),
+                p.next(&format!("{} ports free {port}", crate::brand::BIN))
+            )
         });
     }
     if !confirm(
@@ -162,7 +183,11 @@ fn free(ctx: &Ctx, project: &paths::Project, port: u32, dry_run: bool) -> Result
         match ports::kill(l)? {
             ports::Freed::Stopped => killed.push(l.pid),
             ports::Freed::Released => {
-                eprintln!("pid {} released port {port} but is still running", l.pid);
+                eprintln!(
+                    "{} pid {} released port {port} but is still running",
+                    Paint::err().mark_warn(),
+                    l.pid
+                );
                 released.push(l.pid);
             }
         }
@@ -170,6 +195,6 @@ fn free(ctx: &Ctx, project: &paths::Project, port: u32, dry_run: bool) -> Result
     emit(
         ctx,
         &json!({ "killed": killed, "released": released }),
-        || format!("freed port {port}\n"),
+        || format!("{} freed port {port}\n", Paint::out().mark_ok()),
     )
 }

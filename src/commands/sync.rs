@@ -4,6 +4,7 @@ use serde_json::json;
 
 use crate::git::{self, ChangeKind};
 use crate::output::{Ctx, JigError, emit};
+use crate::ui::Paint;
 use crate::util::git as run_git;
 
 #[derive(Args)]
@@ -28,7 +29,14 @@ pub fn sync(ctx: &Ctx, o: Opts) -> Result<()> {
         return emit(
             ctx,
             &json!({"dry_run": true, "branch": branch, "base": base, "action": action}),
-            || format!("would fetch origin and {action} {branch} onto {onto}\n"),
+            || {
+                let p = Paint::out();
+                format!(
+                    "{}\n  fetch origin, then {action} {branch} onto {onto}\n\n  {}\n",
+                    p.title("sync", "dry run"),
+                    p.next(&format!("{} sync", crate::brand::BIN))
+                )
+            },
         );
     }
     if git::changes(&root)?
@@ -39,7 +47,7 @@ pub fn sync(ctx: &Ctx, o: Opts) -> Result<()> {
             .with_hint(format!("`{} save` or `git stash`", crate::brand::BIN))
             .into());
     }
-    eprintln!("fetching origin");
+    eprintln!("{}", Paint::err().dim("fetching origin"));
     run_git(&["fetch", "origin"], &root)?;
 
     let res = if on_base {
@@ -70,7 +78,10 @@ pub fn sync(ctx: &Ctx, o: Opts) -> Result<()> {
     emit(
         ctx,
         &json!({"branch": branch, "base": base, "action": action}),
-        || format!("{branch} is up to date with {onto}\n"),
+        || {
+            let p = Paint::out();
+            format!("{} {branch} is up to date with {onto}\n", p.mark_ok())
+        },
     )
 }
 
@@ -102,6 +113,8 @@ pub fn pull(ctx: &Ctx) -> Result<()> {
     }
     let updated = before != git::rev_parse(&root, "HEAD").ok();
     emit(ctx, &json!({"pulled": true, "updated": updated}), || {
-        if updated { "updated\n" } else { "up to date\n" }.into()
+        let p = Paint::out();
+        let msg = if updated { "updated" } else { "up to date" };
+        format!("{} {msg}\n", p.mark_ok())
     })
 }

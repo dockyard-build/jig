@@ -132,7 +132,7 @@ fn status_groups_by_area() {
     let out = jig(&fx.work).arg("status").output().unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(
-        s.starts_with("main (base main), ahead 1, behind 0\n"),
+        s.starts_with("main  base main · 1 ahead, 0 behind\n"),
         "{s}"
     );
     let src = s.find("\nsrc\n").unwrap();

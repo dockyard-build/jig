@@ -7,6 +7,7 @@ use crate::brand;
 use crate::config::{self, Config, Scope, Source};
 use crate::output::{Ctx, JigError, emit};
 use crate::paths;
+use crate::ui::{self, Paint};
 use crate::util::run_cmd;
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
@@ -122,9 +123,17 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 .map(|(k, (v, s))| (k, serde_json::json!({ "value": v, "source": s })))
                 .collect();
             emit(ctx, &doc, || {
-                all.iter()
-                    .map(|(k, (v, s))| format!("{k} = {}  ({})\n", display(v), source_name(*s)))
-                    .collect()
+                let p = Paint::out();
+                let rows: Vec<Vec<String>> = all
+                    .iter()
+                    .map(|(k, (v, s))| vec![k.clone(), display(v), p.dim(&source_name(*s))])
+                    .collect();
+                let t = ui::table(p, &["key", "value", "source"], &rows);
+                format!(
+                    "{}\n{}\n",
+                    p.title("config", &all.len().to_string()),
+                    ui::indent(&t)
+                )
             })?;
         }
         Action::Edit => {

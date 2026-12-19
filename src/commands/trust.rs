@@ -6,6 +6,7 @@ use clap::Args;
 use crate::output::{Ctx, emit};
 use crate::paths;
 use crate::trust::{self, TrustStatus};
+use crate::ui::Paint;
 
 #[derive(Args)]
 pub struct Opts {
@@ -27,10 +28,11 @@ pub fn run(ctx: &Ctx, opts: Opts) -> Result<()> {
             ctx,
             &serde_json::json!({ "revoked": revoked, "key": key }),
             || {
+                let p = Paint::out();
                 if revoked {
-                    "Trust revoked\n".into()
+                    format!("{} trust revoked\n", p.mark_ok())
                 } else {
-                    "Nothing to revoke\n".into()
+                    format!("{}\n", p.title("trust", "nothing to revoke"))
                 }
             },
         );
@@ -52,7 +54,11 @@ pub fn run(ctx: &Ctx, opts: Opts) -> Result<()> {
             return Err(trust::untrusted_error());
         }
         if ctx.yes && !ctx.json {
-            eprintln!("Trusting:\n\n{}\n", commands.join("\n\n"));
+            eprintln!(
+                "{}\n\n{}\n",
+                Paint::err().heading("Trusting"),
+                commands.join("\n\n")
+            );
         }
         trust::record(&project, &table)?;
         trusted = true;
@@ -62,11 +68,24 @@ pub fn run(ctx: &Ctx, opts: Opts) -> Result<()> {
         ctx,
         &serde_json::json!({ "trusted": trusted, "key": key, "commands": commands }),
         || {
+            let p = Paint::out();
             if commands.is_empty() {
-                return "No project commands to trust\n".into();
+                return format!("{}\n", p.title("trust", "no project commands to trust"));
             }
-            let head = if trusted { "Trusted" } else { "Not trusted" };
-            format!("{head}:\n\n{}\n", commands.join("\n\n"))
+            let (mark, head) = if trusted {
+                (p.mark_ok(), "trusted")
+            } else {
+                (p.mark_warn(), "not trusted")
+            };
+            let mut s = format!("{}\n", p.title("trust", head));
+            for c in &commands {
+                s += &format!("\n  {mark} {}", c.replace('\n', "\n    "));
+            }
+            s.push('\n');
+            if !trusted {
+                s += &format!("\n  {}\n", p.next(&format!("{} trust", crate::brand::BIN)));
+            }
+            s
         },
     )
 }
