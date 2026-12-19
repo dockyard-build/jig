@@ -13,6 +13,7 @@ use crate::output::{Ctx, JigError, emit};
 use crate::paths;
 use crate::providers::builtin::STACKS;
 use crate::providers::{self, Kind, Request};
+use crate::ui::Paint;
 use crate::util::{git, run_cmd_err};
 use crate::worktree::detected_install;
 
@@ -199,7 +200,11 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
     let had_git = dest.join(".git").exists();
     let label = redact(&source);
-    eprintln!("Setting up {label} in {}", dir.display());
+    let p = Paint::err();
+    eprintln!(
+        "{}",
+        p.dim(&format!("Setting up {label} in {}", dir.display()))
+    );
 
     let req = Request::new(
         Kind::Template,
@@ -222,16 +227,26 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         post_create(&dest, install, had_git, &label);
     }
     emit(ctx, &json!({ "dir": dest, "source": label }), String::new)?;
+    eprintln!(
+        "{} {}  {}",
+        p.mark_ok(),
+        p.bold("Created"),
+        p.dim(&dest.display().to_string())
+    );
     shell::cd_into(&dest)
 }
 
 /// Install dependencies and make the first commit. Failures warn: the project is already there.
 fn post_create(dest: &Path, install: bool, had_git: bool, label: &str) {
     if install && let Some(argv) = detected_install(dest) {
-        eprintln!("Running `{}`...", argv.join(" "));
+        let p = Paint::err();
+        eprintln!("{}", p.dim(&format!("Running `{}`...", argv.join(" "))));
         let mut cmd = Command::new(&argv[0]);
         if let Err(e) = run_cmd_err(cmd.args(&argv[1..]).current_dir(dest)) {
-            eprintln!("warning: dependency install failed: {e:#}");
+            eprintln!(
+                "{} dependency install failed: {e:#}",
+                Paint::err().mark_warn()
+            );
         }
     }
     // A template (or scaffolder) that already committed owns the history.
@@ -245,7 +260,10 @@ fn post_create(dest: &Path, install: bool, had_git: bool, label: &str) {
         .and_then(|_| git(&["add", "-A"], dest))
         .and_then(|_| git(&["commit", "-q", "-m", &msg], dest));
     if let Err(e) = made {
-        eprintln!("warning: skipping initial commit: {e:#}");
+        eprintln!(
+            "{} skipping initial commit: {e:#}",
+            Paint::err().mark_warn()
+        );
     }
 }
 

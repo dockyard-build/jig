@@ -8,6 +8,7 @@ use crate::config::Config;
 use crate::output::{Ctx, emit};
 use crate::paths;
 use crate::toolchain;
+use crate::ui::Paint;
 
 #[derive(Args)]
 pub struct Opts {
@@ -44,11 +45,22 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
             },
         );
     }
-    eprintln!("Installing {tool} with {}...", install.name);
+    eprintln!(
+        "{}",
+        Paint::err().dim(&format!("Installing {tool} with {}...", install.name))
+    );
     install.run()?;
     emit(
         ctx,
         &json!({ "tool": tool, "provider": install.name, "steps": steps, "ok": true }),
-        || format!("installed {tool} with {}\n", install.name),
+        || {
+            let p = Paint::out();
+            format!(
+                "{} {}  {}\n",
+                p.mark_ok(),
+                p.bold(&format!("Installed {tool}")),
+                p.dim(&format!("with {}", install.name))
+            )
+        },
     )
 }

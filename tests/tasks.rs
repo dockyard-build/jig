@@ -278,7 +278,7 @@ fn check_continues_after_a_failure_and_exits_one() {
 
     let o = fx.jig(&["check"]);
     let out = text(&o.stdout);
-    assert!(out.contains("lint") && out.contains("FAIL"), "{out}");
+    assert!(out.contains("✗ lint") && out.contains("1 failed"), "{out}");
 }
 
 #[test]

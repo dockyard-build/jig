@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::output::{Ctx, emit, error_doc};
 use crate::paths;
 use crate::providers::{self, Context, Kind, Origin, Provider, Request};
+use crate::ui::{self, Paint};
 
 const PROTOCOL_DOC: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/prod/docs/protocol.md");
 
@@ -106,21 +107,23 @@ fn ls(ctx: &Ctx, kind: Option<Kind>) -> Result<()> {
         })
         .collect();
     emit(ctx, &rows, || {
+        let p = Paint::out();
         if rows.is_empty() {
-            return "No providers found\n".into();
+            return format!("{}\n", p.dim("No providers found"));
         }
-        rows.iter()
+        let cells: Vec<Vec<String>> = rows
+            .iter()
             .map(|r| {
-                let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
-                format!(
-                    "{:<10} {:<16} {:<10} {}\n",
-                    s("kind"),
-                    s("name"),
-                    s("origin"),
-                    s("path")
-                )
+                ["kind", "name", "origin", "path"]
+                    .map(|k| r[k].as_str().unwrap_or("").to_string())
+                    .to_vec()
             })
-            .collect()
+            .collect();
+        format!(
+            "{}\n\n{}\n",
+            p.title("providers", &rows.len().to_string()),
+            ui::indent(&ui::table(p, &["kind", "name", "origin", "path"], &cells))
+        )
     })
 }
 
@@ -205,7 +208,10 @@ fn new(ctx: &Ctx, kind: Kind, name: &str, lang: Lang, dir: &Path, dry_run: bool)
     let paths: Vec<&PathBuf> = files.iter().map(|(p, _, _)| p).collect();
     if dry_run {
         for p in &paths {
-            eprintln!("would write {}", p.display());
+            eprintln!(
+                "{}",
+                Paint::err().dim(&format!("would write {}", p.display()))
+            );
         }
     } else {
         for (p, body, exec) in &files {
@@ -234,12 +240,17 @@ fn new(ctx: &Ctx, kind: Kind, name: &str, lang: Lang, dir: &Path, dry_run: bool)
         ctx,
         &json!({ "created": paths, "dry_run": dry_run }),
         || {
-            let verb = if dry_run { "Would create" } else { "Created" };
+            let p = Paint::out();
+            let head = if dry_run {
+                p.bold("Would create")
+            } else {
+                format!("{} {}", p.mark_ok(), p.bold("Created"))
+            };
             let list: String = paths
                 .iter()
-                .map(|p| format!("  {}\n", p.display()))
+                .map(|f| format!("  {}\n", f.display()))
                 .collect();
-            format!("{verb}:\n{list}Next: {next}\n")
+            format!("{head}\n{list}\n{}\n", p.next(&next))
         },
     )
 }

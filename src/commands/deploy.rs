@@ -11,6 +11,7 @@ use crate::output::{Ctx, JigError, emit};
 use crate::paths;
 use crate::providers::builtin::deploy as builtin;
 use crate::providers::{self, Context, Kind, Request};
+use crate::ui::Paint;
 use crate::util::parse_duration;
 
 #[derive(Args)]
@@ -150,7 +151,10 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         Ok((result, events))
     };
     if !o.dry_run {
-        eprintln!("Running {op} with {name}...");
+        eprintln!(
+            "{}",
+            Paint::err().dim(&format!("Running {op} with {name}..."))
+        );
     }
 
     if let (
@@ -182,9 +186,22 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         let (state, raw) = state_of(&name, builtin_origin, &result);
         let doc = json!({ "provider": name, "state": state, "raw": raw });
         return emit(ctx, &doc, || {
+            let p = Paint::out();
+            let head = format!(
+                "{}\n  {}\n",
+                p.title("deploy", &name),
+                p.row("state", 5, &format!("{} {state}", mark(p, state)))
+            );
             match result.get("stdout").and_then(Value::as_str) {
-                Some(out) => format!("state: {state}\n{}\n", out.trim_end()),
-                None => format!("state: {state}\n"),
+                Some(out) => {
+                    let body: String = out
+                        .trim_end()
+                        .lines()
+                        .map(|l| format!("  {}\n", p.dim(l)))
+                        .collect();
+                    format!("{head}\n{body}")
+                }
+                None => head,
             }
         });
     }
@@ -275,12 +292,18 @@ fn wait(
                 if not_found || failures >= 3 {
                     bail!(JigError::new("provider_failed", format!("{e:#}")));
                 }
-                eprintln!("warning: status poll failed ({failures}/3): {e:#}");
+                eprintln!(
+                    "{} status poll failed ({failures}/3): {e:#}",
+                    Paint::err().mark_warn()
+                );
                 "unknown"
             }
         };
         let elapsed = start.elapsed();
-        eprintln!("{name}: {state} ({}s)", elapsed.as_secs());
+        eprintln!(
+            "{}",
+            Paint::err().dim(&format!("{name}: {state} ({}s)", elapsed.as_secs()))
+        );
         match state {
             "ready" => {
                 let doc = json!({
@@ -288,7 +311,15 @@ fn wait(
                     "state": state,
                     "elapsed_ms": u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
                 });
-                return emit(ctx, &doc, || format!("state: {state}\n"));
+                return emit(ctx, &doc, || {
+                    let p = Paint::out();
+                    format!(
+                        "{} {}  {}\n",
+                        mark(p, state),
+                        p.bold(state),
+                        p.dim(&format!("{name}, {}s", elapsed.as_secs()))
+                    )
+                });
             }
             "error" => bail!(JigError::new(
                 "deploy_failed",
@@ -303,6 +334,15 @@ fn wait(
             )),
             _ => std::thread::sleep(interval.min(timeout - elapsed)),
         }
+    }
+}
+
+/// ✓ ready, ✗ error, ! anything still going or unknown.
+fn mark(p: Paint, state: &str) -> String {
+    match state {
+        "ready" => p.mark_ok(),
+        "error" => p.mark_bad(),
+        _ => p.mark_warn(),
     }
 }
 

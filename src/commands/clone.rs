@@ -7,6 +7,7 @@ use serde_json::json;
 use super::shell;
 use crate::detect;
 use crate::output::{Ctx, emit};
+use crate::ui::Paint;
 use crate::util::run_cmd_err;
 use crate::worktree::detected_install;
 
@@ -19,7 +20,11 @@ pub fn run(ctx: &Ctx, repo: &str, dir: Option<PathBuf>, no_install: bool) -> Res
         bail!("`{}` already exists here", target.display());
     }
 
-    eprintln!("Cloning {repo} into {}...", target.display());
+    let p = Paint::err();
+    eprintln!(
+        "{}",
+        p.dim(&format!("Cloning {repo} into {}...", target.display()))
+    );
     run_cmd_err(
         crate::util::git_cmd()
             .arg("clone")
@@ -29,16 +34,25 @@ pub fn run(ctx: &Ctx, repo: &str, dir: Option<PathBuf>, no_install: bool) -> Res
     )?;
     if !no_install {
         if let Err(e) = detect::detect(&target) {
-            eprintln!("warning: skipping dependency install: {e:#}");
+            eprintln!("{} skipping dependency install: {e:#}", p.mark_warn());
         } else if let Some(argv) = detected_install(&target) {
-            eprintln!("Running `{}`...", argv.join(" "));
+            eprintln!("{}", p.dim(&format!("Running `{}`...", argv.join(" "))));
             run_cmd_err(Command::new(&argv[0]).args(&argv[1..]).current_dir(&target))?;
         } else {
-            eprintln!("No dependencies detected, skipping dependency install");
+            eprintln!(
+                "{}",
+                p.dim("No dependencies detected, skipping dependency install")
+            );
         }
     }
     let abs = target.canonicalize()?;
     emit(ctx, &json!({ "dir": abs }), String::new)?;
+    eprintln!(
+        "{} {}  {}",
+        p.mark_ok(),
+        p.bold("Cloned"),
+        p.dim(&abs.display().to_string())
+    );
     shell::cd_into(&target)
 }
 

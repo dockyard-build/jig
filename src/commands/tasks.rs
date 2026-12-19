@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::detect::{self, StackKind};
 use crate::output::{Ctx, JigError, emit};
 use crate::paths::{self, Project};
+use crate::ui::Paint;
 use crate::{brand, ports, trust, worktree};
 
 #[derive(Args)]
@@ -87,15 +88,19 @@ pub struct Report {
 impl Report {
     /// The summary table `check` prints.
     pub fn table(&self) -> String {
+        let p = Paint::out();
         let w = self.steps.iter().map(|s| s.name.len()).max().unwrap_or(0);
-        let mut out = String::new();
+        let passed = self.steps.iter().filter(|s| s.ok).count();
+        let detail = if self.ok {
+            format!("{passed} passed")
+        } else {
+            format!("{} failed, {passed} passed", self.steps.len() - passed)
+        };
+        let mut out = format!("{}\n", p.title("check", &detail));
         for s in &self.steps {
-            out += &format!(
-                "{:<w$}  {:<4}  {:.1}s\n",
-                s.name,
-                if s.ok { "ok" } else { "FAIL" },
-                s.duration_ms as f64 / 1000.0
-            );
+            let mark = if s.ok { p.mark_ok() } else { p.mark_bad() };
+            let secs = p.dim(&format!("{:.1}s", s.duration_ms as f64 / 1000.0));
+            out += &format!("  {mark} {:<w$}  {secs}\n", s.name);
         }
         out
     }
@@ -353,10 +358,8 @@ fn command(argv: &[String], dir: &Path, env: &[(String, String)], ctx: &Ctx) -> 
 }
 
 fn announce(argv: &[String]) {
-    eprintln!(
-        "$ {}",
-        shlex::try_join(argv.iter().map(String::as_str)).unwrap_or_default()
-    );
+    let line = shlex::try_join(argv.iter().map(String::as_str)).unwrap_or_default();
+    eprintln!("{}", Paint::err().dim(&format!("$ {line}")));
 }
 
 fn run_step(step: &Step, dir: &Path, env: &[(String, String)], ctx: &Ctx) -> StepResult {
@@ -368,9 +371,12 @@ fn run_step(step: &Step, dir: &Path, env: &[(String, String)], ctx: &Ctx) -> Ste
         Err(e) => {
             let prog = &step.argv[0];
             if e.kind() == std::io::ErrorKind::NotFound {
-                eprintln!("error: `{prog}` not found, install it and make sure it is on your PATH");
+                eprintln!(
+                    "{} `{prog}` not found, install it and make sure it is on your PATH",
+                    Paint::err().mark_bad()
+                );
             } else {
-                eprintln!("error: failed to run `{prog}`: {e}");
+                eprintln!("{} failed to run `{prog}`: {e}", Paint::err().mark_bad());
             }
             (false, None)
         }
@@ -512,7 +518,11 @@ pub fn run_dev(ctx: &Ctx, o: Opts) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let block = block.expect("run always has a port block");
-    eprintln!("{}: http://localhost:{}", brand::BIN, block.base);
+    eprintln!(
+        "{}  http://localhost:{}",
+        Paint::err().bold(brand::BIN),
+        block.base
+    );
     let step = &steps[0];
     let dir: PathBuf = project.root.clone();
     let env = ports::env(&block);
