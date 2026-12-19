@@ -498,13 +498,13 @@ fn setup_sees_the_port_block_env() {
     ));
     fs::write(
         fx.tmp.path().join("config.toml"),
-        "[ports]\nbase = 47900\nblock_size = 5\n",
+        "[ports]\nbase = 27900\nblock_size = 5\n",
     )
     .unwrap();
     fx.jig().args(["trust", "--yes"]).assert().success();
     fx.jig().args(["wt", "new", "p"]).assert().success();
     assert_eq!(
         fs::read_to_string(fx.wt_dir("p").join("ports.out")).unwrap(),
-        "47900 47901\n"
+        "27900 27901\n"
     );
 }

@@ -127,16 +127,16 @@ fn alive(pid: u32) -> bool {
 
 #[test]
 fn blocks_are_lowest_free_and_stable() {
-    let fx = Fx::new(47_000, 5);
+    let fx = Fx::new(27_000, 5);
     let main = fx.json(&["ports", "block"]);
     assert_eq!(main["index"], 0);
-    assert_eq!(fx.base_of(&main), 47_000);
+    assert_eq!(fx.base_of(&main), 27_000);
     assert_eq!(main["size"], 5);
 
     let a = fx.json(&["wt", "new", "a", "--no-setup"]);
     let b = fx.json(&["wt", "new", "b", "--no-setup"]);
     assert_eq!(a["ports"]["index"], 1);
-    assert_eq!(a["ports"]["base"], 47_005);
+    assert_eq!(a["ports"]["base"], 27_005);
     assert_eq!(b["ports"]["index"], 2);
     // Asking again never reallocates.
     assert_eq!(fx.json(&["ports", "block", "a"]), a["ports"]);
@@ -145,7 +145,7 @@ fn blocks_are_lowest_free_and_stable() {
 
 #[test]
 fn rm_releases_the_index_for_reuse() {
-    let fx = Fx::new(47_100, 5);
+    let fx = Fx::new(27_100, 5);
     fx.json(&["wt", "new", "a", "--no-setup"]);
     fx.json(&["wt", "new", "b", "--no-setup"]);
     fx.jig().args(["wt", "rm", "a"]).assert().success();
@@ -163,16 +163,16 @@ fn rm_releases_the_index_for_reuse() {
 
 #[test]
 fn ls_shows_the_range() {
-    let fx = Fx::new(47_200, 10);
+    let fx = Fx::new(27_200, 10);
     fx.json(&["wt", "new", "a", "--no-setup"]);
     let out = fx.jig().args(["wt", "ls"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("47200-47209"), "{text}");
+    assert!(text.contains("27200-27209"), "{text}");
 }
 
 #[test]
 fn prune_releases_blocks() {
-    let fx = Fx::new(47_300, 5);
+    let fx = Fx::new(27_300, 5);
     let a = fx.json(&["wt", "new", "a", "--no-setup"]);
     fs::remove_dir_all(a["path"].as_str().unwrap()).unwrap();
     fx.jig().args(["wt", "prune"]).assert().success();
@@ -182,24 +182,24 @@ fn prune_releases_blocks() {
 
 #[test]
 fn index_with_a_bound_port_is_skipped() {
-    let fx = Fx::new(47_400, 10);
-    let _held = TcpListener::bind(("127.0.0.1", 47_405)).unwrap();
+    let fx = Fx::new(27_400, 10);
+    let _held = TcpListener::bind(("127.0.0.1", 27_405)).unwrap();
     let b = fx.json(&["ports", "block"]);
     assert_eq!(b["index"], 1);
-    assert_eq!(fx.base_of(&b), 47_410);
+    assert_eq!(fx.base_of(&b), 27_410);
 }
 
 #[test]
 fn free_without_yes_needs_confirmation_then_kills() {
-    let fx = Fx::new(47_500, 10);
-    let Some(child) = listen(47_505, &fx.repo) else {
+    let fx = Fx::new(27_500, 10);
+    let Some(child) = listen(27_505, &fx.repo) else {
         return;
     };
     let pid = child.0.id();
 
     let out = fx
         .jig()
-        .args(["ports", "free", "47505", "--json"])
+        .args(["ports", "free", "27505", "--json"])
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -207,11 +207,11 @@ fn free_without_yes_needs_confirmation_then_kills() {
     assert_eq!(v["error"]["code"], "confirmation_required");
     assert!(alive(pid));
 
-    let dry = fx.json(&["ports", "free", "47505", "--dry-run"]);
+    let dry = fx.json(&["ports", "free", "27505", "--dry-run"]);
     assert_eq!(dry["would_kill"][0], pid);
     assert!(alive(pid));
 
-    let done = fx.json(&["ports", "free", "47505", "--yes"]);
+    let done = fx.json(&["ports", "free", "27505", "--yes"]);
     assert_eq!(done["killed"][0], pid);
     drop(child); // reaps the zombie
     assert!(!alive(pid));
@@ -219,10 +219,10 @@ fn free_without_yes_needs_confirmation_then_kills() {
 
 #[test]
 fn free_with_nothing_listening_errors() {
-    let fx = Fx::new(47_600, 10);
+    let fx = Fx::new(27_600, 10);
     let out = fx
         .jig()
-        .args(["ports", "free", "47605", "--yes", "--json"])
+        .args(["ports", "free", "27605", "--yes", "--json"])
         .output()
         .unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -231,8 +231,8 @@ fn free_with_nothing_listening_errors() {
 
 #[test]
 fn ports_lists_listeners_with_their_worktree() {
-    let fx = Fx::new(47_700, 10);
-    let Some(_child) = listen(47_702, &fx.repo) else {
+    let fx = Fx::new(27_700, 10);
+    let Some(_child) = listen(27_702, &fx.repo) else {
         return;
     };
     let v = fx.json(&["ports"]);
@@ -240,7 +240,7 @@ fn ports_lists_listeners_with_their_worktree() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|l| l["port"] == 47_702)
+        .find(|l| l["port"] == 27_702)
         .unwrap_or_else(|| panic!("{v}"));
     assert_eq!(row["worktree"], ".");
     assert!(v["blocks"].is_array());
@@ -248,8 +248,8 @@ fn ports_lists_listeners_with_their_worktree() {
 
 #[test]
 fn index_with_a_wildcard_listener_is_skipped() {
-    let fx = Fx::new(47_800, 10);
-    let _held = TcpListener::bind(("0.0.0.0", 47_803)).unwrap();
+    let fx = Fx::new(27_800, 10);
+    let _held = TcpListener::bind(("0.0.0.0", 27_803)).unwrap();
     let b = fx.json(&["ports", "block"]);
     assert_eq!(b["index"], 1);
 }
@@ -269,7 +269,7 @@ fn block_past_the_last_port_is_rejected() {
 
 #[test]
 fn free_fails_instead_of_reporting_stopped_when_listeners_cant_be_read() {
-    let fx = Fx::new(47_700, 10);
+    let fx = Fx::new(28_000, 10);
     let bin = fx.tmp.path().join("bin");
     fs::create_dir(&bin).unwrap();
     for p in ["git", "sh", "kill", "ps", "chmod"] {
@@ -287,7 +287,7 @@ fn free_fails_instead_of_reporting_stopped_when_listeners_cant_be_read() {
     fs::write(
         &lsof,
         format!(
-            "#!/bin/sh\ncase \"$*\" in *LISTEN*) chmod -x \"$0\"; printf 'p{pid}\\ncsleep\\nn*:47705\\n' ;; esac\n"
+            "#!/bin/sh\ncase \"$*\" in *LISTEN*) chmod -x \"$0\"; printf 'p{pid}\\ncsleep\\nn*:28005\\n' ;; esac\n"
         ),
     )
     .unwrap();
@@ -295,7 +295,7 @@ fn free_fails_instead_of_reporting_stopped_when_listeners_cant_be_read() {
     let out = fx
         .jig()
         .env("PATH", &bin)
-        .args(["--json", "--yes", "ports", "free", "47705"])
+        .args(["--json", "--yes", "ports", "free", "28005"])
         .output()
         .unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
