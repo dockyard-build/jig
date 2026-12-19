@@ -15,6 +15,7 @@ use crate::output::{Ctx, JigError, confirm, emit};
 use crate::reclaim::{
     self, Class, ItemKind, Only, Outcome, Pick, Report, ScanOpts, Selection, free_bytes,
 };
+use crate::ui::{self, Paint};
 use crate::util::{human_bytes, printable};
 
 #[derive(Args)]
@@ -70,7 +71,10 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
     }
     let s = super::sys::settings(&Config::load_cwd()?)?;
     if !ctx.json {
-        eprintln!("scanning worktrees and build output...");
+        eprintln!(
+            "{}",
+            Paint::err().dim("scanning worktrees and build output...")
+        );
     }
     let opts = ScanOpts {
         depth: s.depth,
@@ -103,7 +107,7 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         match ask_pick(&report, &forced)? {
             Some(p) if !p.is_empty() => Pick::Indices(p),
             _ => {
-                eprintln!("nothing removed");
+                eprintln!("{}", Paint::err().dim("nothing removed"));
                 return Ok(());
             }
         }
@@ -162,17 +166,22 @@ fn ask_pick(r: &Report, forced: &[PathBuf]) -> Result<Option<Vec<usize>>> {
         .filter(|&n| r.items[n].class == Class::Safe || forced.contains(&r.items[n].path))
         .collect();
     if cands.is_empty() {
-        eprintln!("nothing is safe to remove");
+        eprintln!("{}", Paint::err().dim("nothing is safe to remove"));
         return Ok(None);
     }
-    eprintln!("\nRemove which? (numbers like 1,3-5, `all`, empty to cancel)");
+    let pe = Paint::err();
+    eprintln!(
+        "\n{} {}",
+        pe.heading("Remove which?"),
+        pe.dim("(numbers like 1,3-5, `all`, empty to cancel)")
+    );
     for (k, &n) in cands.iter().enumerate() {
         let i = &r.items[n];
         eprintln!(
-            "  {:>3}) {:>9}  {:<6}  {}",
+            "  {:>3}) {:>9}  {}  {}",
             k + 1,
             b(i.reclaimable),
-            label(i.class),
+            tag(pe, i.class),
             printable(&i.path.display().to_string())
         );
     }
@@ -186,20 +195,35 @@ fn ask_pick(r: &Report, forced: &[PathBuf]) -> Result<Option<Vec<usize>>> {
 }
 
 fn render_actions(a: &Applied) -> String {
+    let p = Paint::out();
     let mut out = String::new();
-    let _ = writeln!(out, "\n{}", if a.dry_run { "Would do" } else { "Done" });
+    let _ = writeln!(
+        out,
+        "\n{}",
+        p.heading(if a.dry_run { "Would do" } else { "Done" })
+    );
     if a.actions.is_empty() {
-        let _ = writeln!(out, "  nothing selected");
+        let _ = writeln!(out, "  {}", p.dim("nothing selected"));
     }
     for o in &a.actions {
+        let mark = if o.result == "removed" {
+            p.mark_ok()
+        } else if o.result == "would remove" {
+            p.dim("-")
+        } else if o.result.starts_with("failed") {
+            p.mark_bad()
+        } else {
+            p.mark_warn()
+        };
         let _ = writeln!(
             out,
-            "  {:>9}  {}  {}",
+            "  {mark} {:>9}  {}  {}",
             b(o.estimate),
             printable(&o.result),
             printable(&o.path.display().to_string())
         );
     }
+    out.push('\n');
     if a.dry_run {
         let _ = writeln!(out, "would free about {}", b(a.estimate));
     } else {
@@ -210,9 +234,12 @@ fn render_actions(a: &Applied) -> String {
         };
         let _ = writeln!(
             out,
-            "freed {freed} on disk (estimated {}); logged to `{} reclaim log`",
-            b(a.estimate),
-            crate::brand::BIN
+            "freed {freed} on disk {}",
+            p.dim(&format!(
+                "(estimated {}; logged to `{} reclaim log`)",
+                b(a.estimate),
+                crate::brand::BIN
+            ))
         );
     }
     out
@@ -231,25 +258,35 @@ fn log(ctx: &Ctx) -> Result<()> {
         .collect();
     emit(ctx, &lines, || {
         if lines.is_empty() {
-            return "nothing removed yet\n".into();
+            return format!("{}\n", Paint::out().dim("nothing removed yet"));
         }
-        let mut out = String::new();
-        for l in &lines {
-            let s = |k: &str| l[k].as_str().unwrap_or("").to_string();
-            let _ = writeln!(
-                out,
-                "{}  {:>9}  {:<18}  {}  {}{}",
-                s("time"),
-                b(l["estimate"].as_u64().unwrap_or(0)),
-                s("kind"),
-                printable(&s("result")),
-                printable(&s("path")),
-                l["branch"]
-                    .as_str()
-                    .map_or(String::new(), |b| format!(" ({})", printable(b))),
-            );
-        }
-        out
+        let rows: Vec<Vec<String>> = lines
+            .iter()
+            .map(|l| {
+                let s = |k: &str| l[k].as_str().unwrap_or("").to_string();
+                vec![
+                    s("time"),
+                    b(l["estimate"].as_u64().unwrap_or(0)),
+                    s("kind"),
+                    printable(&s("result")).into_owned(),
+                    format!(
+                        "{}{}",
+                        printable(&s("path")),
+                        l["branch"]
+                            .as_str()
+                            .map_or(String::new(), |b| format!(" ({})", printable(b))),
+                    ),
+                ]
+            })
+            .collect();
+        format!(
+            "{}\n",
+            ui::table(
+                Paint::out(),
+                &["time", "estimate", "kind", "result", "path"],
+                &rows
+            )
+        )
     })
 }
 
@@ -261,77 +298,111 @@ fn label(c: Class) -> &'static str {
     }
 }
 
+/// The class, coloured: safe green, review yellow, keep dim. Padded to six columns.
+fn tag(p: Paint, c: Class) -> String {
+    let l = label(c);
+    let s = match c {
+        Class::Safe => p.ok(l),
+        Class::Review => p.warn(l),
+        Class::Keep => p.dim(l),
+    };
+    s + &" ".repeat(6 - l.len())
+}
+
 fn b(n: u64) -> String {
     human_bytes(n as f64)
 }
 
 fn render(r: &Report) -> String {
+    let p = Paint::out();
     let mut out = String::new();
     let roots: Vec<String> = r.roots.iter().map(|p| p.display().to_string()).collect();
     let _ = writeln!(
         out,
-        "{} repo(s) under {} in {}s; idle = untouched for {}+ days",
-        r.repos,
-        printable(&roots.join(", ")),
-        r.seconds,
-        r.idle_days
+        "{}",
+        p.title(
+            "reclaim",
+            &format!(
+                "{} repo(s) under {} in {}s; idle = untouched for {}+ days",
+                r.repos,
+                printable(&roots.join(", ")),
+                r.seconds,
+                r.idle_days
+            )
+        )
     );
-    let totals: Vec<String> = reclaim::totals(r)
-        .into_iter()
-        .map(|(c, n, bytes)| format!("{} {} ({n})", label(c), b(bytes)))
-        .collect();
-    let _ = writeln!(out, "reclaimable: {}", totals.join("  ·  "));
+    let _ = writeln!(out, "\n{}", p.heading("Reclaimable"));
+    for (c, n, bytes) in reclaim::totals(r) {
+        let _ = writeln!(
+            out,
+            "  {} {:>9}  {}",
+            tag(p, c),
+            b(bytes),
+            p.dim(&format!("({n})"))
+        );
+    }
 
     let of = |k: ItemKind| r.items.iter().filter(move |i| i.kind == k);
     let wts: Vec<_> = of(ItemKind::Worktree).collect();
     if !wts.is_empty() {
-        let _ = writeln!(out, "\nWorktrees ({})", wts.len());
         let _ = writeln!(
             out,
-            "  {:>9} {:>9} {:>5}  {:<6}  BRANCH / PATH",
-            "RECLAIM", "SIZE", "AGE", "CLASS"
+            "\n{}",
+            p.heading(&format!("Worktrees ({})", wts.len()))
         );
-        for i in wts {
-            let _ = writeln!(
-                out,
-                "  {:>9} {:>9} {:>4}d  {:<6}  {}  {}",
-                b(i.reclaimable),
-                b(i.size),
-                i.age_days,
-                label(i.class),
-                printable(i.branch.as_deref().unwrap_or("(detached)")),
-                printable(&i.path.display().to_string()),
-            );
-            let builds = i.build_bytes.map_or(String::new(), |n| {
-                if n > 0 {
-                    format!("; build output {}", b(n))
-                } else {
-                    String::new()
-                }
-            });
-            let _ = writeln!(out, "  {:>36}{}{}", "", printable(&i.reason), builds);
-        }
+        let rows: Vec<Vec<String>> = wts
+            .iter()
+            .map(|i| {
+                let builds = i
+                    .build_bytes
+                    .filter(|n| *n > 0)
+                    .map_or(String::new(), |n| format!("; build output {}", b(n)));
+                vec![
+                    b(i.reclaimable),
+                    b(i.size),
+                    format!("{}d", i.age_days),
+                    tag(p, i.class).trim_end().to_string(),
+                    printable(i.branch.as_deref().unwrap_or("(detached)")).into_owned(),
+                    printable(&i.path.display().to_string()).into_owned(),
+                    p.dim(&format!("{}{builds}", printable(&i.reason))),
+                ]
+            })
+            .collect();
+        let header = ["reclaim", "size", "age", "class", "branch", "path", "why"];
+        out += &indent(&ui::table(p, &header, &rows));
     }
     let builds: Vec<_> = of(ItemKind::Build).collect();
     if !builds.is_empty() {
-        let _ = writeln!(out, "\nBuild output ({})", builds.len());
         let _ = writeln!(
             out,
-            "  {:>9} {:>9} {:>5}  {:<6}  PATH",
-            "RECLAIM", "SIZE", "AGE", "CLASS"
+            "\n{}",
+            p.heading(&format!("Build output ({})", builds.len()))
         );
-        for i in builds {
-            let _ = writeln!(
-                out,
-                "  {:>9} {:>9} {:>4}d  {:<6}  {}{}",
-                b(i.reclaimable),
-                b(i.size),
-                i.age_days,
-                label(i.class),
-                printable(&i.path.display().to_string()),
-                if i.shared { "  (shared)" } else { "" },
-            );
-        }
+        let rows: Vec<Vec<String>> = builds
+            .iter()
+            .map(|i| {
+                vec![
+                    b(i.reclaimable),
+                    b(i.size),
+                    format!("{}d", i.age_days),
+                    tag(p, i.class).trim_end().to_string(),
+                    format!(
+                        "{}{}",
+                        printable(&i.path.display().to_string()),
+                        if i.shared {
+                            p.dim("  (shared)")
+                        } else {
+                            String::new()
+                        }
+                    ),
+                ]
+            })
+            .collect();
+        out += &indent(&ui::table(
+            p,
+            &["reclaim", "size", "age", "class", "path"],
+            &rows,
+        ));
         // Per repo: what its build output and worktrees could free.
         let mut per: Vec<(&std::path::Path, u64, u64)> = vec![];
         for i in &r.items {
@@ -350,38 +421,54 @@ fn render(r: &Report) -> String {
             }
         }
         per.sort_by_key(|p| std::cmp::Reverse(p.1));
-        let _ = writeln!(out, "\nBuild output by repo");
-        for (repo, bytes, wts) in per.iter().filter(|(_, n, _)| *n > 0) {
-            let _ = writeln!(
-                out,
-                "  {:>9}  {} ({wts} worktree(s))",
-                b(*bytes),
-                printable(&repo.display().to_string())
-            );
-        }
+        let _ = writeln!(out, "\n{}", p.heading("Build output by repo"));
+        let rows: Vec<Vec<String>> = per
+            .iter()
+            .filter(|(_, n, _)| *n > 0)
+            .map(|(repo, bytes, wts)| {
+                vec![
+                    b(*bytes),
+                    printable(&repo.display().to_string()).into_owned(),
+                    wts.to_string(),
+                ]
+            })
+            .collect();
+        out += &indent(&ui::table(p, &["reclaim", "repo", "worktrees"], &rows));
     }
     let stale: Vec<_> = of(ItemKind::StaleRegistration).collect();
     if !stale.is_empty() {
         let _ = writeln!(
             out,
-            "\nStale worktree registrations ({}): `git worktree prune` forgets them",
-            stale.len()
+            "\n{}  {}",
+            p.heading(&format!("Stale worktree registrations ({})", stale.len())),
+            p.dim("`git worktree prune` forgets them")
         );
         for i in stale {
             let _ = writeln!(out, "  {}", printable(&i.path.display().to_string()));
         }
     }
+    if !r.findings.is_empty() || !r.notes.is_empty() {
+        out.push('\n');
+    }
     for f in &r.findings {
-        let _ = writeln!(out, "\nfinding: {}", printable(f));
+        let _ = writeln!(out, "{} {}", p.mark_warn(), printable(f));
     }
     for n in &r.notes {
-        let _ = writeln!(out, "\nnote: {n}");
+        let _ = writeln!(out, "{} {}", p.dim("note"), n);
     }
     let _ = writeln!(
         out,
-        "\nnode_modules installed by pnpm or bun share disk blocks with the package store (APFS \
-         clones or hard links): du counts them in full, but removing them frees almost nothing, \
-         so they count as 0 reclaimable."
+        "\n{}",
+        p.dim(
+            "node_modules installed by pnpm or bun share disk blocks with the package store (APFS \
+             clones or hard links): du counts them in full, but removing them frees almost nothing, \
+             so they count as 0 reclaimable."
+        )
     );
     out
+}
+
+/// Two spaces in front of every line, newline at the end.
+fn indent(s: &str) -> String {
+    s.lines().map(|l| format!("  {l}\n")).collect()
 }

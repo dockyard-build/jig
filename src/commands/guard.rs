@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::guard::{self, Action as Did, ServiceChange};
 use crate::output::{Ctx, emit};
+use crate::ui::Paint;
 use crate::util::{human_bytes, printable};
 use crate::worktree::rfc3339;
 
@@ -72,7 +73,7 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                         && e.downcast_ref::<crate::output::JigError>()
                             .is_some_and(|j| j.code == "guard_running") =>
                 {
-                    eprintln!("{e}; exiting");
+                    eprintln!("{} {e}; exiting", Paint::err().mark_warn());
                     return Ok(());
                 }
                 r => r?,
@@ -99,48 +100,61 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
         Action::Status => {
             let s = guard::status(&Config::load_cwd()?)?;
             emit(ctx, &s, || {
+                let p = Paint::out();
                 let mut out = String::new();
-                let _ = writeln!(
-                    out,
-                    "guard: {}{}",
-                    if s.running { "running" } else { "not running" },
-                    s.pid.map(|p| format!(" (pid {p})")).unwrap_or_default()
-                );
-                let _ = writeln!(
-                    out,
-                    "service: {}",
-                    match (&s.service, s.installed) {
-                        (Some(p), true) => format!("installed at {}", p.display()),
-                        _ => "not installed".into(),
-                    }
-                );
-                if let Some(p) = &s.paused_until {
-                    let _ = writeln!(out, "paused until {p}");
+                let state = if s.running {
+                    format!("{} running", p.mark_ok())
+                } else {
+                    format!("{} not running", p.mark_warn())
+                };
+                let pid = s
+                    .pid
+                    .map(|n| format!("  {}", p.dim(&format!("pid {n}"))))
+                    .unwrap_or_default();
+                let _ = writeln!(out, "{}", p.title("guard", ""));
+                let _ = writeln!(out, "  {}", p.row("status", 7, &format!("{state}{pid}")));
+                let service = match (&s.service, s.installed) {
+                    (Some(f), true) => format!("installed at {}", f.display()),
+                    _ => "not installed".into(),
+                };
+                let _ = writeln!(out, "  {}", p.row("service", 7, &service));
+                if let Some(t) = &s.paused_until {
+                    let _ = writeln!(out, "  {}", p.row("paused", 7, &format!("until {t}")));
                 }
-                let b = &s.budgets;
-                let _ = writeln!(
-                    out,
-                    "mode: {:?}; disk warn {} GB, critical {} GB, target {} GB; cpu {}% for {} min; idle {} h",
-                    b.mode,
-                    b.disk_warn_gb,
-                    b.disk_critical_gb,
-                    b.disk_target_gb,
-                    b.cpu_percent,
-                    b.cpu_minutes,
-                    b.idle_hours
-                );
                 if let Some(t) = &s.last_tick {
                     let free = s
                         .free_bytes
                         .map(|f| human_bytes(f as f64))
                         .unwrap_or_default();
-                    let _ = writeln!(out, "last tick {t}: {free} free");
+                    let _ = writeln!(out, "  {}", p.row("tick", 7, &format!("{t}  {free} free")));
                 }
                 if let Some(t) = &s.last_scan {
-                    let _ = writeln!(out, "last scan {t}");
+                    let _ = writeln!(out, "  {}", p.row("scan", 7, t));
                 }
-                for a in &s.last_actions {
-                    let _ = writeln!(out, "  {}", log_line(a));
+                let b = &s.budgets;
+                let _ = writeln!(out, "\n{}", p.heading("Budgets"));
+                for (l, v) in [
+                    ("mode", format!("{:?}", b.mode)),
+                    (
+                        "disk",
+                        format!(
+                            "warn {} GB, critical {} GB, target {} GB",
+                            b.disk_warn_gb, b.disk_critical_gb, b.disk_target_gb
+                        ),
+                    ),
+                    (
+                        "cpu",
+                        format!("{}% for {} min", b.cpu_percent, b.cpu_minutes),
+                    ),
+                    ("idle", format!("{} h", b.idle_hours)),
+                ] {
+                    let _ = writeln!(out, "  {}", p.row(l, 5, &v));
+                }
+                if !s.last_actions.is_empty() {
+                    let _ = writeln!(out, "\n{}", p.heading("Last actions"));
+                    for a in &s.last_actions {
+                        let _ = writeln!(out, "  {}", log_line(p, a));
+                    }
                 }
                 out
             })
@@ -149,9 +163,10 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
             let v = guard::log_tail(lines)?;
             emit(ctx, &v, || {
                 if v.is_empty() {
-                    return "the guard has done nothing yet\n".into();
+                    return format!("{}\n", Paint::out().dim("the guard has done nothing yet"));
                 }
-                v.iter().map(|a| log_line(a) + "\n").collect()
+                let p = Paint::out();
+                v.iter().map(|a| log_line(p, a) + "\n").collect()
             })
         }
         Action::Pause { duration } => {
@@ -161,47 +176,57 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 .map_or(0, |d| d.as_secs());
             let t = rfc3339(secs as i64);
             emit(ctx, &json!({ "paused_until": t }), || {
-                format!("guard paused until {t}\n")
+                format!("{} guard paused until {t}\n", Paint::out().mark_ok())
             })
         }
         Action::Resume => {
             let was = guard::resume()?;
             emit(ctx, &json!({ "resumed": was }), || {
+                let p = Paint::out();
                 if was {
-                    "guard resumed\n"
+                    format!("{} guard resumed\n", p.mark_ok())
                 } else {
-                    "guard was not paused\n"
+                    format!("{} guard was not paused\n", p.mark_warn())
                 }
-                .into()
             })
         }
     }
 }
 
 fn service_text(c: &ServiceChange, done: &str, would: &str) -> String {
-    let mut out = format!(
-        "{} {}\n",
-        if c.dry_run { would } else { done },
-        c.path.display()
-    );
+    let p = Paint::out();
+    let mut out = if c.dry_run {
+        format!("{} {} {}\n", p.dim("-"), would, c.path.display())
+    } else {
+        format!("{} {} {}\n", p.mark_ok(), done, c.path.display())
+    };
     for cmd in &c.commands {
-        let _ = writeln!(out, "  {}{cmd}", if c.dry_run { "would run: " } else { "" });
+        let _ = writeln!(
+            out,
+            "  {}{cmd}",
+            if c.dry_run {
+                p.dim("would run: ")
+            } else {
+                String::new()
+            }
+        );
     }
     out
 }
 
 fn render_actions(actions: &[Did]) -> String {
+    let p = Paint::out();
     if actions.is_empty() {
-        return "nothing to do\n".into();
+        return format!("{}\n", p.dim("nothing to do"));
     }
     actions
         .iter()
-        .map(|a| log_line(&serde_json::to_value(a).unwrap_or_default()) + "\n")
+        .map(|a| log_line(p, &serde_json::to_value(a).unwrap_or_default()) + "\n")
         .collect()
 }
 
-/// One log entry as a line of text.
-fn log_line(a: &Value) -> String {
+/// One log entry as a line of text, the time dim. Text from outside goes through `printable`.
+fn log_line(p: Paint, a: &Value) -> String {
     let s = |k: &str| a[k].as_str().unwrap_or_default().to_string();
     let what = match s("action").as_str() {
         "notify" => format!("notified: {}: {}", s("title"), s("body")),
@@ -229,10 +254,10 @@ fn log_line(a: &Value) -> String {
         other => other.to_string(),
     };
     let time = s("time");
-    let line = if time.is_empty() {
-        what
+    let what = printable(&what);
+    if time.is_empty() {
+        what.into_owned()
     } else {
-        format!("{time} {what}")
-    };
-    printable(&line).into_owned()
+        format!("{} {what}", p.dim(&printable(&time)))
+    }
 }

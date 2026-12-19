@@ -20,6 +20,7 @@ use crate::agents::{self, runtime};
 use crate::config::Config;
 use crate::output::{Ctx, JigError, cancelled, confirm, emit};
 use crate::reclaim::{self, Class, Item, ItemKind, Only, Pick, Report, ScanOpts, Selection};
+use crate::ui::{self, Paint};
 use crate::util::{human_bytes, printable, stdout_within};
 use crate::{paths, ports, worktree};
 
@@ -121,7 +122,10 @@ pub(crate) fn settings(cfg: &Config) -> Result<Settings> {
         .filter_map(|r| match r.strip_prefix('~') {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => {
                 if home.is_none() {
-                    eprintln!("warning: can't find your home directory, skipping scan root `{r}`");
+                    eprintln!(
+                        "{} can't find your home directory, skipping scan root `{r}`",
+                        Paint::err().mark_warn()
+                    );
                 }
                 home.as_ref().map(|h| h.join(rest.trim_start_matches('/')))
             }
@@ -474,65 +478,164 @@ fn render(
     o: &[Orphan],
     d: &[DeadAgent],
 ) -> String {
+    let p = Paint::out();
     let mut out = String::new();
-    let _ = writeln!(out, "Disks");
-    for l in disk_lines(m) {
-        let _ = writeln!(out, "  {l}");
-    }
-    let _ = writeln!(out, "\n{}\n{}", mem_line(m), cpu_line(m));
+    let indent = |t: String| -> String { t.lines().map(|l| format!("  {l}\n")).collect() };
+    let _ = writeln!(
+        out,
+        "{}",
+        p.title("sys", &format!("{} cores", m.cpu["count"]))
+    );
+    let _ = writeln!(out, "\n{}", p.heading("Disks"));
+    let rows: Vec<Vec<String>> = m
+        .disks
+        .iter()
+        .map(|d| {
+            vec![
+                bar(d.percent, 20),
+                format!("{:.0}%", d.percent),
+                human_bytes(d.free as f64),
+                human_bytes(d.total as f64),
+                d.mount.clone(),
+            ]
+        })
+        .collect();
+    out += &indent(ui::table(p, &["used", "", "free", "total", "mount"], &rows));
+    let g = |k: &str| m.memory[k].as_u64().unwrap_or(0) as f64;
+    let load: Vec<String> = m.cpu["load_average"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|v| format!("{:.2}", v.as_f64().unwrap_or(0.0)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let _ = writeln!(out, "\n{}", p.heading("Memory and CPU"));
+    let _ = writeln!(
+        out,
+        "  {}",
+        p.row(
+            "memory",
+            6,
+            &format!("{} / {}", human_bytes(g("used")), human_bytes(g("total")))
+        )
+    );
+    let _ = writeln!(
+        out,
+        "  {}",
+        p.row(
+            "swap",
+            6,
+            &format!(
+                "{} / {}",
+                human_bytes(g("swap_used")),
+                human_bytes(g("swap_total"))
+            )
+        )
+    );
+    let _ = writeln!(
+        out,
+        "  {}",
+        p.row(
+            "cpu",
+            6,
+            &format!("{:.1}%", m.cpu["percent"].as_f64().unwrap_or(0.0))
+        )
+    );
+    let _ = writeln!(out, "  {}", p.row("load", 6, &load.join(" ")));
     for (title, v) in [("Top by CPU", &m.top_cpu), ("Top by memory", &m.top_memory)] {
-        let _ = writeln!(out, "\n{title}");
-        for l in proc_lines(v) {
-            let _ = writeln!(out, "  {l}");
-        }
+        let _ = writeln!(out, "\n{}", p.heading(title));
+        let rows: Vec<Vec<String>> = v
+            .iter()
+            .map(|x| {
+                vec![
+                    x.pid.to_string(),
+                    format!("{:.1}%", x.cpu),
+                    human_bytes(x.memory as f64),
+                    printable(&x.name).into_owned(),
+                ]
+            })
+            .collect();
+        out += &indent(ui::table(p, &["pid", "cpu", "memory", "name"], &rows));
     }
-    let _ = writeln!(out, "\nDev clutter: {}", clutter_summary(s));
+    let _ = writeln!(
+        out,
+        "\n{}  {}",
+        p.heading("Dev clutter"),
+        p.dim(&clutter_summary(s))
+    );
     let items = clutter(s);
-    for i in &items {
-        let _ = writeln!(
-            out,
-            "  {:>10}  {:>4}d  {:<14} {}{}",
-            human_bytes(i.reclaimable as f64),
-            i.age_days,
-            build_kind(&i.path),
-            printable(&i.path.display().to_string()),
-            if i.shared { "  (shared)" } else { "" }
-        );
+    if !items.is_empty() {
+        let rows: Vec<Vec<String>> = items
+            .iter()
+            .map(|i| {
+                vec![
+                    human_bytes(i.reclaimable as f64),
+                    format!("{}d", i.age_days),
+                    build_kind(&i.path).to_string(),
+                    format!(
+                        "{}{}",
+                        printable(&i.path.display().to_string()),
+                        if i.shared {
+                            p.dim("  (shared)")
+                        } else {
+                            String::new()
+                        }
+                    ),
+                ]
+            })
+            .collect();
+        out += &indent(ui::table(p, &["size", "age", "kind", "path"], &rows));
     }
     if let Some(rows) = docker {
-        let _ = writeln!(out, "\nDocker");
-        for r in rows {
-            let f = |k: &str| r[k].as_str().unwrap_or("?").to_string();
-            let _ = writeln!(
-                out,
-                "  {:<14} {:>4} total  {:>10} size  {} reclaimable",
-                f("Type"),
-                f("TotalCount"),
-                f("Size"),
-                f("Reclaimable")
-            );
-        }
+        let _ = writeln!(out, "\n{}", p.heading("Docker"));
+        let cells: Vec<Vec<String>> = rows
+            .iter()
+            .map(|r| {
+                let f = |k: &str| r[k].as_str().unwrap_or("?").to_string();
+                vec![f("Type"), f("TotalCount"), f("Size"), f("Reclaimable")]
+            })
+            .collect();
+        out += &indent(ui::table(
+            p,
+            &["type", "total", "size", "reclaimable"],
+            &cells,
+        ));
     }
     if !o.is_empty() {
-        let _ = writeln!(out, "\nOrphan worktrees (directory gone)");
+        let _ = writeln!(
+            out,
+            "\n{}  {}",
+            p.heading("Orphan worktrees"),
+            p.dim("directory gone")
+        );
         for w in o {
             let _ = writeln!(
                 out,
                 "  {}/{}  {}",
                 printable(&w.project),
                 printable(&w.name),
-                printable(&w.path.display().to_string())
+                p.dim(&printable(&w.path.display().to_string()))
             );
         }
     }
     if !d.is_empty() {
-        let _ = writeln!(out, "\nDead agents (no process, no session)");
+        let _ = writeln!(
+            out,
+            "\n{}  {}",
+            p.heading("Dead agents"),
+            p.dim("no process, no session")
+        );
         for a in d {
             let _ = writeln!(out, "  {}/{}", printable(&a.project), printable(&a.name));
         }
     }
     if !items.is_empty() || !o.is_empty() || !d.is_empty() {
-        let _ = writeln!(out, "\nFree it: `{} sys clean`", crate::brand::BIN);
+        let _ = writeln!(
+            out,
+            "\n{}",
+            p.next(&format!("{} sys clean", crate::brand::BIN))
+        );
     }
     out
 }
@@ -572,7 +675,7 @@ fn watch(ctx: &Ctx, s: &Settings) -> Result<()> {
             ))
             .into());
     }
-    eprintln!("scanning for dev clutter...");
+    eprintln!("{}", Paint::err().dim("scanning for dev clutter..."));
     let scan = scan_for(s, Some(OVERVIEW_BUDGET))?;
     let summary = clutter_summary(&scan);
     let mut live = Live::new();
@@ -720,40 +823,40 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
 
     if nothing {
         return emit(ctx, &json!({ "removed": [], "freed_bytes": 0 }), || {
-            "Nothing to clean\n".into()
+            format!("{}\n", Paint::out().dim("Nothing to clean"))
         });
     }
-    let listing = || {
-        let mut out = String::new();
+    let listing = |p: Paint| {
+        let mut rows: Vec<Vec<String>> = vec![];
         for &n in &picked {
             let i = &scan.items[n];
-            let _ = writeln!(
-                out,
-                "{:>10}  {}",
+            rows.push(vec![
                 human_bytes(i.reclaimable as f64),
-                printable(&i.path.display().to_string())
-            );
+                printable(&i.path.display().to_string()).into_owned(),
+            ]);
         }
         for w in &orphans {
-            let _ = writeln!(
-                out,
-                "{:>10}  worktree entry {}/{} ({} is gone)",
-                "-",
-                w.project,
-                w.name,
-                w.path.display()
-            );
+            rows.push(vec![
+                "-".into(),
+                format!(
+                    "worktree entry {}/{} ({} is gone)",
+                    w.project,
+                    w.name,
+                    w.path.display()
+                ),
+            ]);
         }
         for a in &dead {
-            let _ = writeln!(
-                out,
-                "{:>10}  agent entry {}/{}",
-                "-",
-                printable(&a.project),
-                printable(&a.name)
-            );
+            rows.push(vec![
+                "-".into(),
+                format!(
+                    "agent entry {}/{}",
+                    printable(&a.project),
+                    printable(&a.name)
+                ),
+            ]);
         }
-        out
+        format!("{}\n", ui::table(p, &["size", "item"], &rows))
     };
     if dry_run {
         let items: Vec<Value> = picked
@@ -768,11 +871,16 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
             "dead_agents": dead, "bytes": total,
         });
         return emit(ctx, &doc, || {
-            format!("{}would free {}\n", listing(), human_bytes(total as f64))
+            let p = Paint::out();
+            format!(
+                "{}\n{}\n",
+                listing(p),
+                p.dim(&format!("would free {}", human_bytes(total as f64)))
+            )
         });
     }
     if !ctx.json {
-        eprint!("{}", listing());
+        eprintln!("{}", listing(Paint::err()));
     }
     if !confirm(ctx, "Remove these")? {
         return Err(cancelled());
@@ -826,7 +934,10 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
                 .output()
                 .is_ok_and(|o| o.status.success());
             if !ok {
-                eprintln!("warning: `git worktree prune` failed in {key}");
+                eprintln!(
+                    "{} `git worktree prune` failed in {key}",
+                    Paint::err().mark_warn()
+                );
             }
         }
     }
@@ -861,18 +972,22 @@ fn clean(ctx: &Ctx, s: &Settings, dry_run: bool, kind: Option<KindArg>) -> Resul
         ctx,
         &json!({ "removed": removed, "freed_bytes": freed, "estimate": estimate, "skipped": skipped }),
         || {
+            let pe = Paint::err();
             for s in &skipped {
                 eprintln!(
-                    "skipped {}: {}",
+                    "{} skipped {}: {}",
+                    pe.mark_warn(),
                     s["path"].as_str().or(s["name"].as_str()).unwrap_or("?"),
                     s["reason"].as_str().unwrap_or("?")
                 );
             }
+            let p = Paint::out();
             format!(
-                "removed {} item(s), freed {} on disk (estimated {})\n",
+                "{} removed {} item(s), freed {} on disk {}\n",
+                p.mark_ok(),
                 removed.len(),
                 human_bytes(freed as f64),
-                human_bytes(estimate as f64)
+                p.dim(&format!("(estimated {})", human_bytes(estimate as f64)))
             )
         },
     )

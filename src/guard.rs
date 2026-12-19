@@ -302,7 +302,10 @@ pub fn tick(st: &mut GuardState, now: SystemTime, dry: bool) -> Vec<Action> {
     processes(st, now, dry, &mut out);
     for a in &out {
         if let Err(e) = log(now, a) {
-            eprintln!("warning: writing the guard log: {e:#}");
+            eprintln!(
+                "{} writing the guard log: {e:#}",
+                crate::ui::Paint::err().mark_warn()
+            );
         }
         if let Action::Notify { title, body } = a {
             notify(title, body);
@@ -317,7 +320,10 @@ pub fn tick(st: &mut GuardState, now: SystemTime, dry: bool) -> Vec<Action> {
         cool: st.cool.iter().map(|(k, t)| (k.clone(), unix(*t))).collect(),
     };
     if let Err(e) = write_tick(&t) {
-        eprintln!("warning: writing the guard status: {e:#}");
+        eprintln!(
+            "{} writing the guard status: {e:#}",
+            crate::ui::Paint::err().mark_warn()
+        );
     }
     out
 }

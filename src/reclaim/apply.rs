@@ -151,7 +151,7 @@ pub fn apply(report: &Report, select: &Selection, dry_run: bool) -> Result<Vec<O
             result,
         };
         if !dry_run && let Err(e) = log(i, &o) {
-            eprintln!("warning: reclaim log: {e:#}");
+            eprintln!("{} reclaim log: {e:#}", crate::ui::Paint::err().mark_warn());
         }
         out.push(o);
     }

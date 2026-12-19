@@ -14,6 +14,7 @@ use crate::config::Config;
 use crate::output::{self, Ctx, JigError, emit};
 use crate::paths::{self, Project};
 use crate::providers::{Context, Kind, Request};
+use crate::ui::{self, Paint};
 use crate::util::{git as run_git, printable};
 use crate::{brand, git, ports, trust, worktree};
 
@@ -154,20 +155,16 @@ fn run_hooks(ctx: &Ctx, action: HooksAction) -> Result<()> {
                 .map(hooks::status)
                 .collect::<Result<Vec<_>>>()?;
             return emit(ctx, &json!({ "agents": all }), || {
-                all.iter()
-                    .map(|s| {
-                        let shown = |p: &Option<std::path::PathBuf>| {
-                            p.as_ref()
-                                .map_or_else(|| "not installed".into(), |p| p.display().to_string())
-                        };
-                        format!(
-                            "{}: hooks {}; skill {}\n",
-                            s.agent,
-                            shown(&s.hooks),
-                            shown(&s.skill)
-                        )
-                    })
-                    .collect()
+                let p = Paint::out();
+                let shown = |f: &Option<std::path::PathBuf>| {
+                    f.as_ref()
+                        .map_or_else(|| p.dim("not installed"), |f| f.display().to_string())
+                };
+                let rows: Vec<Vec<String>> = all
+                    .iter()
+                    .map(|s| vec![s.agent.to_string(), shown(&s.hooks), shown(&s.skill)])
+                    .collect();
+                format!("{}\n", ui::table(p, &["agent", "hooks", "skill"], &rows))
             });
         }
         HooksAction::Install { agent, dry_run } => (agent.agents(), dry_run, true),
@@ -191,16 +188,18 @@ fn run_hooks(ctx: &Ctx, action: HooksAction) -> Result<()> {
             (false, true) => "would remove from",
             (false, false) => "removed from",
         };
+        let p = Paint::out();
         let mut s = String::new();
         for c in &changes {
             if c.files.is_empty() {
-                s += &format!("{}: nothing to do\n", c.agent);
+                s += &format!("{} {}  {}\n", p.dim("-"), c.agent, p.dim("nothing to do"));
             }
             for f in &c.files {
-                s += &format!("{}: {verb} {}\n", c.agent, f.display());
+                let mark = if dry_run { p.dim("-") } else { p.mark_ok() };
+                s += &format!("{mark} {}  {} {}\n", c.agent, p.dim(verb), f.display());
             }
             if let Some(n) = &c.note {
-                s += &format!("{}: {n}\n", c.agent);
+                s += &format!("{} {}  {n}\n", p.mark_warn(), c.agent);
             }
         }
         s
@@ -266,15 +265,16 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 return emit(
                     ctx,
                     &json!({ "dry_run": true, "would_stop": name, "session": rec.session, "pid": rec.pid }),
-                    || format!("would stop {name}\n"),
+                    || format!("{}\n", Paint::out().dim(&format!("would stop {name}"))),
                 );
             }
             let was = runtime::stop(rec.session.as_deref(), rec.pid, rec.pid_id.as_deref())?;
             emit(ctx, &json!({ "name": name, "stopped": was }), || {
+                let p = Paint::out();
                 if was {
-                    format!("stopped {name}\n")
+                    format!("{} stopped {name}\n", p.mark_ok())
                 } else {
-                    format!("{name} was not running\n")
+                    format!("{} {name} was not running\n", p.mark_warn())
                 }
             })
         }
@@ -290,7 +290,15 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
                 return emit(
                     ctx,
                     &json!({ "dry_run": true, "would_push": rec.branch, "base": base, "draft": draft }),
-                    || format!("would push {} and open a PR into {base}\n", rec.branch),
+                    || {
+                        format!(
+                            "{}\n",
+                            Paint::out().dim(&format!(
+                                "would push {} and open a PR into {base}",
+                                rec.branch
+                            ))
+                        )
+                    },
                 );
             }
             git::require_gh()?;
@@ -442,12 +450,24 @@ fn new(
             "argv": spec.argv,
         });
         return emit(ctx, &doc, || {
-            format!(
-                "would create worktree {} on branch {branch} from {}\nwould run ({runtime_label}, {mode}): {}\n",
-                plan.dir.display(),
-                plan.from,
-                shlex::try_join(spec.argv.iter().map(String::as_str)).unwrap_or_default()
-            )
+            let p = Paint::out();
+            let rows = [
+                ("worktree", plan.dir.display().to_string()),
+                ("branch", format!("{branch}  from {}", plan.from)),
+                (
+                    "run",
+                    format!(
+                        "{}  {}",
+                        p.dim(&format!("({runtime_label}, {mode})")),
+                        shlex::try_join(spec.argv.iter().map(String::as_str)).unwrap_or_default()
+                    ),
+                ),
+            ];
+            let mut s = format!("{}\n", p.title("agent new", &format!("{name}, dry run")));
+            for (l, v) in rows {
+                s += &format!("  {}\n", p.row(l, 8, &v));
+            }
+            s
         });
     }
 
@@ -506,7 +526,10 @@ fn new(
         if let Err(e) = agents::insert(project, &name, &rec) {
             // Untracked, it could never be stopped later.
             if let Err(e2) = runtime::stop(rec.session.as_deref(), rec.pid, rec.pid_id.as_deref()) {
-                eprintln!("warning: couldn't stop the agent: {e2:#}");
+                eprintln!(
+                    "{} couldn't stop the agent: {e2:#}",
+                    Paint::err().mark_warn()
+                );
             }
             return Err(e);
         }
@@ -516,7 +539,10 @@ fn new(
             who.insert("session".into(), json!(s));
         }
         if let Err(e) = worktree::tag(project, &branch, who) {
-            eprintln!("warning: couldn't record who made the worktree: {e:#}");
+            eprintln!(
+                "{} couldn't record who made the worktree: {e:#}",
+                Paint::err().mark_warn()
+            );
         }
         Ok((rec, block))
     })();
@@ -525,7 +551,11 @@ fn new(
         Err(e) => {
             // Nothing is running: don't leave a worktree, port block or files behind.
             if let Err(e2) = worktree::remove_with(ctx, project, &branch, true, false, false) {
-                eprintln!("warning: couldn't remove {}: {e2:#}", wt.path.display());
+                eprintln!(
+                    "{} couldn't remove {}: {e2:#}",
+                    Paint::err().mark_warn(),
+                    wt.path.display()
+                );
             }
             remove_files(project, &name);
             return Err(e);
@@ -537,11 +567,19 @@ fn new(
     v["ports"] = json!(block);
     v["attach"] = json!(attach);
     emit(ctx, &v, || {
-        format!(
-            "started {name} ({agent}, {mode})\nworktree: {}\nports: {}\nattach: {attach}\n",
-            rec.worktree.display(),
-            block.range()
-        )
+        let p = Paint::out();
+        let mut s = format!(
+            "{} started {name}  {}\n",
+            p.mark_ok(),
+            p.dim(&format!("({agent}, {mode})"))
+        );
+        s += &format!(
+            "  {}\n",
+            p.row("worktree", 8, &rec.worktree.display().to_string())
+        );
+        s += &format!("  {}\n", p.row("ports", 8, &block.range().to_string()));
+        s += &format!("\n{}\n", p.next(&attach));
+        s
     })
 }
 
@@ -610,29 +648,41 @@ fn ls(ctx: &Ctx, project: &Project) -> Result<()> {
         })
         .collect();
     emit(ctx, &json!({ "agents": rows }), || {
+        let p = Paint::out();
         if rows.is_empty() {
-            return "no agents\n".into();
+            return format!("{}\n", p.dim("no agents"));
         }
-        rows.iter()
+        let cells: Vec<Vec<String>> = rows
+            .iter()
             .map(|r| {
-                format!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                    printable(r["name"].as_str().unwrap_or("")),
-                    printable(r["agent"].as_str().unwrap_or("")),
-                    r["mode"].as_str().unwrap_or(""),
-                    printable(r["branch"].as_str().unwrap_or("")),
-                    printable(r["status"].as_str().unwrap_or("")),
+                let status = printable(r["status"].as_str().unwrap_or("")).into_owned();
+                let status = match status.as_str() {
+                    "working" => p.ok(&status),
+                    "failed" => p.bad(&status),
+                    "waiting" => p.warn(&status),
+                    "done" => p.dim(&status),
+                    _ => status,
+                };
+                vec![
+                    printable(r["name"].as_str().unwrap_or("")).into_owned(),
+                    printable(r["agent"].as_str().unwrap_or("")).into_owned(),
+                    r["mode"].as_str().unwrap_or("").to_string(),
+                    printable(r["branch"].as_str().unwrap_or("")).into_owned(),
+                    status,
                     r["changed"]
                         .as_u64()
                         .map_or("?".into(), |n| format!("{n} changed")),
-                    r["ports"]["base"].as_u64().map_or("-".into(), |b| format!(
-                        "{b}-{}",
-                        b + r["ports"]["size"].as_u64().unwrap_or(1) - 1
-                    )),
+                    r["ports"]["base"].as_u64().map_or("-".into(), |b| {
+                        format!("{b}-{}", b + r["ports"]["size"].as_u64().unwrap_or(1) - 1)
+                    }),
                     age(r["age_secs"].as_u64().unwrap_or(0)),
-                )
+                ]
             })
-            .collect()
+            .collect();
+        let header = [
+            "name", "agent", "mode", "branch", "status", "changes", "ports", "age",
+        ];
+        format!("{}\n", ui::table(p, &header, &cells))
     })
 }
 
@@ -651,13 +701,19 @@ fn attach(ctx: &Ctx, project: &Project, name: &str) -> Result<()> {
         if runtime::session_alive(s) {
             return runtime::attach(s);
         }
-        eprintln!("{name}'s tmux session has ended; its log:");
+        eprintln!(
+            "{}",
+            Paint::err().dim(&format!("{name}'s tmux session has ended; its log:"))
+        );
         print!("{}", runtime::tail(&rec.log, 200)?);
         return Ok(());
     }
     eprintln!(
-        "{name} runs without tmux; following {} (Ctrl-C to stop)",
-        rec.log.display()
+        "{}",
+        Paint::err().dim(&format!(
+            "{name} runs without tmux; following {} (Ctrl-C to stop)",
+            rec.log.display()
+        ))
     );
     runtime::follow(&rec.log, 0)
 }
@@ -684,16 +740,22 @@ fn checks_allowed(ctx: &Ctx, project: &Project, files: &[String], forced: bool) 
         return Ok(true);
     }
     if !ctx.interactive {
-        eprintln!("check skipped: build files changed on the agent branch (use --check to run)");
+        eprintln!(
+            "{} check skipped: build files changed on the agent branch (use --check to run)",
+            Paint::err().mark_warn()
+        );
         return Ok(false);
     }
-    eprintln!("The agent changed build files; the checks would run:");
+    eprintln!(
+        "{} the agent changed build files; the checks would run:",
+        Paint::err().mark_warn()
+    );
     for l in tasks::check_lines(ctx, project)? {
-        eprintln!("  {l}");
+        eprintln!("  {}", Paint::err().dim(&l));
     }
     let yes = output::confirm(ctx, "Run them")?;
     if !yes {
-        eprintln!("check skipped");
+        eprintln!("{}", Paint::err().dim("check skipped"));
     }
     Ok(yes)
 }
@@ -729,7 +791,7 @@ fn review(ctx: &Ctx, project: &Project, name: &str, force_check: bool) -> Result
             tasks::check(ctx, &p, &[]).map(Some)
         });
         r.unwrap_or_else(|e| {
-            eprintln!("check skipped: {e:#}");
+            eprintln!("{} check skipped: {e:#}", Paint::err().mark_warn());
             None
         })
     };
@@ -737,14 +799,20 @@ fn review(ctx: &Ctx, project: &Project, name: &str, force_check: bool) -> Result
         doc["check"] = json!(check());
     }
     emit(ctx, &doc, || {
-        let mut s = String::new();
+        let p = Paint::out();
+        let mut s = format!("{}\n", p.title("agent review", name));
         if stat.is_empty() {
-            s += &format!("no commits since {}\n", rec.from);
+            s += &format!("  {}\n", p.dim(&format!("no commits since {}", rec.from)));
         } else {
-            s += &format!("{stat}\n");
+            for l in stat.lines() {
+                s += &format!("  {l}\n");
+            }
         }
         if !uncommitted.is_empty() {
-            s += &format!("uncommitted: {}\n", uncommitted.join(", "));
+            s += &format!("\n{}\n", p.heading("Uncommitted"));
+            for f in &uncommitted {
+                s += &format!("  {f}\n");
+            }
         }
         s
     })?;
@@ -804,7 +872,12 @@ fn merge(ctx: &Ctx, project: &Project, name: &str, dry_run: bool) -> Result<()> 
         return emit(
             ctx,
             &json!({ "dry_run": true, "would_merge": url, "method": method }),
-            || format!("would merge {url} ({method})\n"),
+            || {
+                format!(
+                    "{}\n",
+                    Paint::out().dim(&format!("would merge {url} ({method})"))
+                )
+            },
         );
     }
     git::gh(
@@ -820,7 +893,7 @@ fn merge(ctx: &Ctx, project: &Project, name: &str, dry_run: bool) -> Result<()> 
     emit(
         ctx,
         &json!({ "name": name, "url": url, "method": method }),
-        || format!("merged {url}\n"),
+        || format!("{} merged {url}\n", Paint::out().mark_ok()),
     )
 }
 
@@ -856,7 +929,12 @@ fn rm(
         return emit(
             ctx,
             &json!({ "dry_run": true, "would_remove": name, "worktree": wt, "branch": rec.branch }),
-            || format!("would stop and remove {name}\n"),
+            || {
+                format!(
+                    "{}\n",
+                    Paint::out().dim(&format!("would stop and remove {name}"))
+                )
+            },
         );
     }
     runtime::stop(rec.session.as_deref(), rec.pid, rec.pid_id.as_deref())?;
@@ -885,13 +963,14 @@ fn rm(
         match run_git(&["branch", flag, b], &root) {
             Ok(_) => true,
             Err(e) => {
-                eprintln!("kept branch {b}: {e:#}");
+                eprintln!("{} kept branch {b}: {e:#}", Paint::err().mark_warn());
                 false
             }
         }
     } else {
         eprintln!(
-            "kept branch {b}: not merged (`{} agent pr {name}` opens a PR; `--force --delete-branch` deletes it)",
+            "{} kept branch {b}: not merged (`{} agent pr {name}` opens a PR; `--force --delete-branch` deletes it)",
+            Paint::err().mark_warn(),
             brand::BIN
         );
         false
@@ -903,7 +982,8 @@ fn rm(
         &json!({ "removed": name, "branch": b, "branch_deleted": branch_deleted }),
         || {
             format!(
-                "removed {name}{}\n",
+                "{} removed {name}{}\n",
+                Paint::out().mark_ok(),
                 if branch_deleted {
                     format!(" and branch {b}")
                 } else {
