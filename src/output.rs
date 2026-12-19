@@ -87,7 +87,7 @@ pub fn confirm(ctx: &Ctx, prompt: &str) -> Result<bool> {
         .with_hint("pass --yes (or --dry-run to preview)")
         .into());
     }
-    eprint!("{prompt}? [y/N] ");
+    eprint!("{prompt}? {} ", crate::ui::Paint::err().dim("[y/N]"));
     std::io::stderr().flush()?;
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
@@ -156,9 +156,10 @@ pub fn report_error(ctx: &Ctx, err: &anyhow::Error) -> ExitCode {
     if ctx.json {
         println!("{:#}", error_doc(err));
     } else {
-        eprintln!("error: {}", e.message);
+        let p = crate::ui::Paint::err();
+        eprintln!("{} {}", p.bad("error"), e.message);
         if let Some(h) = &e.hint {
-            eprintln!("hint: {h}");
+            eprintln!("{} {h}", p.dim("hint:"));
         }
     }
     // A bad invocation exits 2, like clap's own usage errors.

@@ -15,6 +15,7 @@ use crate::dotenv;
 use crate::output::{Ctx, JigError, emit};
 use crate::paths::{self, Project};
 use crate::providers::{self, Context, Kind, Request};
+use crate::ui::Paint;
 
 #[derive(Args)]
 pub struct Opts {
@@ -76,7 +77,8 @@ fn example_keys(project: &Project) -> Result<Vec<String>> {
     }
     for n in bad {
         eprintln!(
-            "warning: {} line {n} is not KEY=VALUE, skipped",
+            "{} {} line {n} is not KEY=VALUE, skipped",
+            Paint::err().mark_warn(),
             path.display()
         );
     }
@@ -117,11 +119,16 @@ fn diff(project: &Project) -> Result<Diff> {
     })
 }
 
-fn names(label: &str, v: &[String]) -> String {
+/// `  <mark> label  A, B` for a non-empty list of key names (never values), else nothing.
+fn names(p: Paint, mark: &str, label: &str, v: &[String]) -> String {
     if v.is_empty() {
         String::new()
     } else {
-        format!("{label}: {}\n", v.join(", "))
+        format!(
+            "  {mark} {}  {}\n",
+            p.dim(&format!("{label:<13}")),
+            v.join(", ")
+        )
     }
 }
 
@@ -133,10 +140,27 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<ExitCode> {
             let d = diff(&project)?;
             let ok = d.missing.is_empty() && d.empty.is_empty();
             emit(ctx, &d, || {
-                let s = names("missing", &d.missing)
-                    + &names("empty", &d.empty)
-                    + &names("extra", &d.extra);
-                if s.is_empty() { "in sync\n".into() } else { s }
+                let p = Paint::out();
+                let (bad, no) = (p.mark_bad(), " ".to_string());
+                let s = names(p, &bad, "missing", &d.missing)
+                    + &names(p, &bad, "empty", &d.empty)
+                    + &names(p, &no, "extra", &d.extra);
+                if s.is_empty() {
+                    return format!("{} in sync\n", p.mark_ok());
+                }
+                let detail = if ok {
+                    "in sync, extras only"
+                } else {
+                    "out of sync"
+                };
+                let mut s = format!("{}\n{s}", p.title("env", detail));
+                if !ok {
+                    s += &format!(
+                        "\n  {}\n",
+                        p.next(&format!("{} env pull", crate::brand::BIN))
+                    );
+                }
+                s
             })?;
             Ok(if check && !ok {
                 ExitCode::FAILURE
@@ -249,14 +273,22 @@ fn pull(
         } else {
             "differs, kept"
         };
-        let s = names(verb, &added)
-            + &names(kept, &changed)
-            + &names("unchanged", &unchanged)
-            + &names("not provided", &missing);
+        let p = Paint::out();
+        let (okm, warn, no) = (p.mark_ok(), p.mark_warn(), " ".to_string());
+        let s = names(p, &okm, verb, &added)
+            + &names(p, &warn, kept, &changed)
+            + &names(p, &no, "unchanged", &unchanged)
+            + &names(p, &warn, "not provided", &missing);
         if s.is_empty() {
-            "nothing to pull\n".into()
-        } else {
-            s
+            return format!("{}\n", p.title("env pull", "nothing to pull"));
         }
+        let mut s = format!("{}\n{s}", p.title("env pull", &name));
+        if dry_run {
+            s += &format!(
+                "\n  {}\n",
+                p.next(&format!("{} env pull", crate::brand::BIN))
+            );
+        }
+        s
     })
 }

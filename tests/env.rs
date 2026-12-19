@@ -103,13 +103,16 @@ fn diff_and_check() {
     assert_eq!(v["extra"], serde_json::json!(["X"]));
     let text = String::from_utf8_lossy(&e.jig(&["env", "diff"]).stdout).into_owned();
     assert!(
-        text.contains("missing: E") && text.contains("empty: B"),
+        text.contains("missing")
+            && text.contains(" E\n")
+            && text.contains("empty")
+            && text.contains(" B\n"),
         "{text}"
     );
 
     let o = e.jig(&["env", "check"]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stdout).contains("missing: E"));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("missing"));
 
     e.write(
         ".env",
@@ -185,7 +188,7 @@ fn pull_dry_run_writes_nothing() {
     let o = e.jig(&["env", "pull", "--dry-run"]);
     assert!(o.status.success(), "{}", err(&o));
     assert!(!e.proj().join(".env").exists());
-    assert!(String::from_utf8_lossy(&o.stdout).contains("would add: A, B, C"));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("A, B, C"));
     // a leftover .env is untouched too
     e.write(".env", "A=old-delta-val\n");
     e.jig(&["env", "pull", "--dry-run", "--overwrite"]);

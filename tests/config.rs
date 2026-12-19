@@ -218,10 +218,7 @@ fn list_json_has_sources() {
     assert_eq!(v["deploy.provider"]["value"], "netlify");
     assert_eq!(v["deploy.provider"]["source"], "project");
     let text = stdout(&e.jig(&["config", "list"]));
-    assert!(
-        text.contains("deploy.provider = netlify  (project)"),
-        "{text}"
-    );
+    assert!(text.contains("deploy.provider  netlify  project"), "{text}");
 }
 
 #[test]

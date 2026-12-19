@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::git;
 use crate::output::{Ctx, emit};
+use crate::ui::Paint;
 use crate::util::printable;
 
 pub fn run(ctx: &Ctx) -> Result<()> {
@@ -29,18 +30,18 @@ pub fn run(ctx: &Ctx) -> Result<()> {
         "changes": changes,
     });
     emit(ctx, &doc, || {
-        let mut s = String::new();
+        let p = Paint::out();
         let name = branch.as_deref().unwrap_or("(detached HEAD)");
-        let _ = write!(s, "{}", printable(name));
+        let mut detail = vec![];
         if let Some(b) = &base {
-            let _ = write!(s, " (base {b})");
+            detail.push(format!("base {}", printable(b)));
         }
         if let Some((a, b)) = counts {
-            let _ = write!(s, ", ahead {a}, behind {b}");
+            detail.push(format!("{a} ahead, {b} behind"));
         }
-        s.push('\n');
+        let mut s = format!("{}\n", p.title(&printable(name), &detail.join(" · ")));
         if changes.is_empty() {
-            s.push_str("clean\n");
+            let _ = writeln!(s, "  {} clean", p.mark_ok());
             return s;
         }
         let mut by_area: BTreeMap<&str, Vec<&git::Change>> = BTreeMap::new();
@@ -49,10 +50,11 @@ pub fn run(ctx: &Ctx) -> Result<()> {
         }
         for (area, mut list) in by_area {
             list.sort_by_key(|c| (c.kind, c.path.as_str()));
-            let _ = writeln!(s, "{}", printable(area));
+            let _ = writeln!(s, "\n{}", p.heading(&printable(area)));
             for c in list {
-                let star = if c.staged { "*" } else { " " };
-                let _ = writeln!(s, "  {star}{:<10} {}", c.kind.label(), printable(&c.path));
+                let star = if c.staged { p.ok("*") } else { " ".into() };
+                let kind = p.dim(&format!("{:<10}", c.kind.label()));
+                let _ = writeln!(s, "  {star}{kind} {}", printable(&c.path));
             }
         }
         s
