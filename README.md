@@ -12,7 +12,7 @@ A powerful terminal toolkit for developers to streamline their workflow. Jig pro
 ## Installation
 
 ```bash
-cargo install --locked --git https://github.com/sneddonisaac/thunk jig-cli   # installs the `jig` binary
+cargo install --locked --git https://github.com/sneddonisaac/jig jig-cli   # installs the `jig` binary
 # or from a checkout: cargo install --path .   (make install)
 ```
 

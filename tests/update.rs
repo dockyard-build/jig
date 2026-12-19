@@ -270,7 +270,7 @@ fn upgrade_via_cargo_home_bin_runs_cargo() {
         .assert()
         .success()
         .stdout(predicates::str::contains(
-            "cargo install --locked --git https://github.com/sneddonisaac/thunk jig-cli",
+            "cargo install --locked --git https://github.com/sneddonisaac/jig jig-cli",
         ));
     upgrade(dir.path(), &exe, &[], &bin)
         .env("CARGO_HOME", &home)
@@ -278,7 +278,7 @@ fn upgrade_via_cargo_home_bin_runs_cargo() {
         .success();
     assert_eq!(
         fs::read_to_string(&log).unwrap().trim(),
-        "install --locked --git https://github.com/sneddonisaac/thunk jig-cli"
+        "install --locked --git https://github.com/sneddonisaac/jig jig-cli"
     );
 }
 
@@ -292,7 +292,7 @@ fn upgrade_elsewhere_prints_releases_url() {
         .assert()
         .success()
         .stdout(predicates::str::contains(
-            "https://github.com/sneddonisaac/thunk/releases",
+            "https://github.com/sneddonisaac/jig/releases",
         ));
 }
 
