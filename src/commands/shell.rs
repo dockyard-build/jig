@@ -9,6 +9,7 @@ use clap::ValueEnum;
 
 use crate::brand;
 use crate::output::{Ctx, emit};
+use crate::ui::Paint;
 
 fn cd_env() -> String {
     format!("{}CD_FILE", brand::ENV_PREFIX)
@@ -69,11 +70,20 @@ pub fn cd_into(dir: &Path) -> Result<()> {
     match std::env::var_os(cd_env()) {
         Some(file) => std::fs::write(&file, abs.as_os_str().as_encoded_bytes())
             .with_context(|| format!("writing ${}", cd_env()))?,
-        None => eprintln!(
-            "Run `cd {}` (or add `eval \"$({} init zsh)\"` to your shell rc to cd automatically)",
-            shell_quote(&dir.display().to_string()),
-            brand::BIN
-        ),
+        None => {
+            let p = Paint::err();
+            eprintln!(
+                "{}",
+                p.next(&format!("cd {}", shell_quote(&dir.display().to_string())))
+            );
+            eprintln!(
+                "{}",
+                p.dim(&format!(
+                    "or add `eval \"$({} init zsh)\"` to your shell rc to cd automatically",
+                    brand::BIN
+                ))
+            );
+        }
     }
     Ok(())
 }

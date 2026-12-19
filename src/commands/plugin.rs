@@ -11,6 +11,7 @@ use crate::brand;
 use crate::output::{self, Ctx, emit};
 use crate::paths::plugins_dir;
 use crate::plugins;
+use crate::ui::{self, Paint};
 use crate::util::{git, run_cmd};
 
 #[derive(Subcommand)]
@@ -113,19 +114,21 @@ impl Manifest {
         Ok(m)
     }
 
-    fn describe(&self) -> String {
+    fn describe(&self, p: Paint) -> String {
         let build = if self.build.is_empty() {
             "(none)".to_string()
         } else {
             self.build.join(" ")
         };
+        let bins = if self.bin.is_empty() {
+            "(none)".into()
+        } else {
+            self.bin.join(", ")
+        };
         format!(
-            "  build: {build}\n  bins:  {}",
-            if self.bin.is_empty() {
-                "(none)".into()
-            } else {
-                self.bin.join(", ")
-            }
+            "  {}\n  {}",
+            p.row("build", 5, &build),
+            p.row("bins", 5, &bins)
         )
     }
 }
@@ -142,21 +145,26 @@ pub fn run(ctx: &Ctx, action: Action) -> Result<()> {
 fn ls(ctx: &Ctx) -> Result<()> {
     let list = plugins::discover_described();
     emit(ctx, &list, || {
+        let p = Paint::out();
         if list.is_empty() {
-            return "No plugins found\n".into();
+            return format!("{}\n", p.dim("No plugins found"));
         }
-        let w = list.iter().map(|p| p.name.len()).max().unwrap_or(0);
-        list.iter()
-            .map(|p| {
-                format!(
-                    "{:<w$}  {:<8}  {}  ({})\n",
-                    p.name,
-                    p.version.as_deref().unwrap_or("-"),
-                    p.about.as_deref().unwrap_or(""),
-                    p.path.display()
-                )
+        let rows: Vec<Vec<String>> = list
+            .iter()
+            .map(|x| {
+                vec![
+                    x.name.clone(),
+                    x.version.clone().unwrap_or_else(|| "-".into()),
+                    x.about.clone().unwrap_or_default(),
+                    x.path.display().to_string(),
+                ]
             })
-            .collect()
+            .collect();
+        format!(
+            "{}\n\n{}\n",
+            p.title("plugins", &list.len().to_string()),
+            ui::indent(&ui::table(p, &["name", "version", "about", "path"], &rows))
+        )
     })
 }
 
@@ -334,20 +342,26 @@ fn stage_and_install(
                 "build": m.build, "bins": m.bin,
             }),
             || {
+                let p = Paint::out();
                 format!(
-                    "would install plugin `{}` {} from {source}:\n{}\n",
-                    m.name,
-                    m.version.as_deref().unwrap_or(""),
-                    m.describe()
+                    "{}\n{}\n",
+                    p.title(
+                        &format!("would install plugin `{}`", m.name),
+                        &format!("{} from {source}", m.version.as_deref().unwrap_or(""))
+                    ),
+                    m.describe(p)
                 )
             },
         );
     }
+    let p = Paint::err();
     eprintln!(
-        "Install plugin `{}` {} from {source}:\n{}",
-        m.name,
-        m.version.as_deref().unwrap_or(""),
-        m.describe()
+        "{}\n{}",
+        p.title(
+            &format!("Install plugin `{}`", m.name),
+            &format!("{} from {source}", m.version.as_deref().unwrap_or(""))
+        ),
+        m.describe(p)
     );
     confirm(ctx, "Run this build and install")?;
     std::fs::rename(staging, &dest)?;
@@ -362,7 +376,10 @@ fn stage_and_install(
     emit(
         ctx,
         &serde_json::json!({ "installed": m.name, "bins": bins }),
-        || format!("Installed `{}`\n", m.name),
+        || {
+            let p = Paint::out();
+            format!("{} Installed `{}`\n", p.mark_ok(), m.name)
+        },
     )
 }
 
@@ -389,7 +406,13 @@ fn rm(ctx: &Ctx, name: &str, dry_run: bool) -> Result<()> {
         return emit(
             ctx,
             &serde_json::json!({ "dry_run": true, "would_remove": name, "dir": dir, "bins": links }),
-            || format!("would remove `{name}` ({})\n", dir.display()),
+            || {
+                let p = Paint::out();
+                format!(
+                    "would remove `{name}`  {}\n",
+                    p.dim(&dir.display().to_string())
+                )
+            },
         );
     }
     for l in &links {
@@ -397,7 +420,7 @@ fn rm(ctx: &Ctx, name: &str, dry_run: bool) -> Result<()> {
     }
     std::fs::remove_dir_all(&dir)?;
     emit(ctx, &serde_json::json!({ "removed": name }), || {
-        format!("Removed `{name}`\n")
+        format!("{} Removed `{name}`\n", Paint::out().mark_ok())
     })
 }
 
@@ -443,7 +466,12 @@ fn update(ctx: &Ctx, name: Option<&str>, dry_run: bool) -> Result<()> {
         if (m.build.as_slice(), m.bin.as_slice())
             != (before.build.as_slice(), before.bin.as_slice())
         {
-            eprintln!("Plugin `{n}` changed its build or bins:\n{}", m.describe());
+            let p = Paint::err();
+            eprintln!(
+                "{} Plugin `{n}` changed its build or bins:\n{}",
+                p.mark_warn(),
+                m.describe(p)
+            );
             confirm(ctx, "Run this build")?;
         }
         build(&m, &dir)?;
@@ -451,7 +479,11 @@ fn update(ctx: &Ctx, name: Option<&str>, dry_run: bool) -> Result<()> {
         updated.push(m.name);
     }
     emit(ctx, &serde_json::json!({ "updated": updated }), || {
-        format!("Updated {} plugin(s)\n", updated.len())
+        format!(
+            "{} Updated {} plugin(s)\n",
+            Paint::out().mark_ok(),
+            updated.len()
+        )
     })
 }
 

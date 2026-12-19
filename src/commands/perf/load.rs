@@ -15,6 +15,7 @@ use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph};
 use serde::Serialize;
 
 use crate::output::{Ctx, emit};
+use crate::ui::Paint;
 use crate::util::{human_bytes, with_scheme, write_report};
 
 #[derive(clap::Args)]
@@ -104,8 +105,11 @@ pub fn run(ctx: &Ctx, opts: Options) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
 
     eprintln!(
-        "Testing {url} with {} connections for {:?}",
-        opts.connections, opts.duration
+        "{}",
+        Paint::err().dim(&format!(
+            "Testing {url} with {} connections for {:?}",
+            opts.connections, opts.duration
+        ))
     );
     let start = Instant::now();
     let workers: Vec<_> = (0..opts.connections)
@@ -125,7 +129,7 @@ pub fn run(ctx: &Ctx, opts: Options) -> Result<()> {
         rt.block_on(async {
             tokio::select! {
                 _ = tokio::time::sleep(opts.duration) => {}
-                _ = tokio::signal::ctrl_c() => eprintln!("Interrupted, stopping early"),
+                _ = tokio::signal::ctrl_c() => eprintln!("{}", Paint::err().dim("Interrupted, stopping early")),
             }
         });
     }
@@ -139,7 +143,8 @@ pub fn run(ctx: &Ctx, opts: Options) -> Result<()> {
 
     let stats = stats.lock().unwrap();
     let summary = summarize(&url, &opts, &stats, elapsed);
-    let text = render(&summary);
+    // The saved report stays plain text; only the terminal copy is styled.
+    let text = render(Paint(false), &summary);
     // Fail before emitting so --json stdout is exactly one document (the summary or the error).
     if summary.requests == 0 {
         bail!("no responses received");
@@ -147,7 +152,7 @@ pub fn run(ctx: &Ctx, opts: Options) -> Result<()> {
     if let Some(path) = &opts.output {
         write_report(path, &text, &summary)?;
     }
-    emit(ctx, &summary, || text.clone())
+    emit(ctx, &summary, || render(Paint::out(), &summary))
 }
 
 async fn worker(
@@ -224,52 +229,65 @@ fn summarize(url: &str, opts: &Options, s: &Stats, elapsed: Duration) -> Summary
     }
 }
 
-fn render(s: &Summary) -> String {
-    let mut out = String::new();
-    let _ = writeln!(out, "URL:          {}", s.url);
-    let _ = writeln!(
-        out,
-        "Duration:     {:.1}s, {} connections",
-        s.duration_secs, s.connections
-    );
-    let _ = writeln!(
-        out,
-        "Requests:     {} ({:.1}/s), {} errors",
-        s.requests, s.requests_per_sec, s.errors
-    );
-    let _ = writeln!(
-        out,
-        "Transfer:     {} ({}/s, body bytes)",
-        human_bytes(s.bytes as f64),
-        human_bytes(s.bytes_per_sec)
-    );
+fn render(p: Paint, s: &Summary) -> String {
     let l = &s.latency_ms;
-    let _ = writeln!(
-        out,
-        "Latency (ms): mean {:.2}  p50 {:.2}  p90 {:.2}  p99 {:.2}  max {:.2}",
-        l.mean, l.p50, l.p90, l.p99, l.max
-    );
     let codes: Vec<_> = s
         .status_codes
         .iter()
         .map(|(c, n)| format!("{c}: {n}"))
         .collect();
-    let _ = writeln!(
-        out,
-        "Status codes: {}",
-        if codes.is_empty() {
-            "-".into()
-        } else {
-            codes.join(", ")
-        }
-    );
+    let mut rows = vec![
+        (
+            "duration",
+            format!("{:.1}s, {} connections", s.duration_secs, s.connections),
+        ),
+        (
+            "requests",
+            format!(
+                "{} ({:.1}/s), {} errors",
+                s.requests, s.requests_per_sec, s.errors
+            ),
+        ),
+        (
+            "transfer",
+            format!(
+                "{} ({}/s, body bytes)",
+                human_bytes(s.bytes as f64),
+                human_bytes(s.bytes_per_sec)
+            ),
+        ),
+        (
+            "latency",
+            format!(
+                "mean {:.2}  p50 {:.2}  p90 {:.2}  p99 {:.2}  max {:.2} ms",
+                l.mean, l.p50, l.p90, l.p99, l.max
+            ),
+        ),
+        (
+            "status",
+            if codes.is_empty() {
+                "-".into()
+            } else {
+                codes.join(", ")
+            },
+        ),
+    ];
     if !s.error_kinds.is_empty() {
         let kinds: Vec<_> = s
             .error_kinds
             .iter()
             .map(|(k, n)| format!("{k}: {n}"))
             .collect();
-        let _ = writeln!(out, "Errors:       {}", kinds.join(", "));
+        rows.push(("errors", kinds.join(", ")));
+    }
+    let mut out = format!("{}\n", p.title("load test", &s.url));
+    for (label, value) in rows {
+        let value = if label == "errors" {
+            p.bad(&value)
+        } else {
+            value
+        };
+        let _ = writeln!(out, "  {}", p.row(label, 8, &value));
     }
     out
 }

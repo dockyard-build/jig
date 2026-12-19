@@ -110,6 +110,20 @@ pub fn table(p: Paint, header: &[&str], rows: &[Vec<String>]) -> String {
     out.join("\n")
 }
 
+/// Every line of `s` indented two spaces (blank lines stay blank).
+pub fn indent(s: &str) -> String {
+    s.lines()
+        .map(|l| {
+            if l.is_empty() {
+                String::new()
+            } else {
+                format!("  {l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Characters a terminal shows: escape sequences don't count.
 pub fn visible_len(s: &str) -> usize {
     let mut n = 0;

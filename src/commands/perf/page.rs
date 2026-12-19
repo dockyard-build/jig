@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::output::{Ctx, emit};
+use crate::ui::Paint;
 use crate::util::{human_bytes, with_scheme, write_report};
 
 /// Runs in the page after navigation: waits for `load`, gives buffered observers a moment, then
@@ -113,7 +114,10 @@ pub struct Options {
 pub fn run(ctx: &Ctx, o: Options) -> Result<()> {
     let (chrome, save) = (o.chrome, o.save);
     let url = with_scheme(&o.url);
-    eprintln!("Loading {url} in headless Chrome...");
+    eprintln!(
+        "{}",
+        Paint::err().dim(&format!("Loading {url} in headless Chrome..."))
+    );
 
     let launch = LaunchOptions::default_builder()
         .path(chrome)
@@ -135,10 +139,10 @@ pub fn run(ctx: &Ctx, o: Options) -> Result<()> {
     let raw: Raw = serde_json::from_str(&raw).context("parsing page metrics")?;
 
     let report = build(raw);
-    let text = render(&report);
-    emit(ctx, &report, || text.clone())?;
+    emit(ctx, &report, || render(Paint::out(), &report))?;
     if let Some(path) = save {
-        write_report(&path, &text, &report)?;
+        // The saved report stays plain text.
+        write_report(&path, &render(Paint(false), &report), &report)?;
     }
     Ok(())
 }
@@ -196,37 +200,42 @@ fn rate(v: f64, good: f64, poor: f64) -> &'static str {
     }
 }
 
-fn render(r: &Report) -> String {
-    let mut out = String::new();
-    let ms = |v: Option<f64>| v.map_or("n/a".to_string(), |v| format!("{v:.0} ms"));
-    let _ = writeln!(out, "URL: {}\n\nTiming", r.url);
-    let _ = writeln!(
-        out,
-        "  TTFB              {:>10}  {}",
-        ms(r.ttfb_ms),
-        r.ttfb_ms.map_or("", |v| rate(v, 800.0, 1800.0))
-    );
-    let _ = writeln!(
-        out,
-        "  DOMContentLoaded  {:>10}",
-        ms(r.dom_content_loaded_ms)
-    );
-    let _ = writeln!(out, "  Load              {:>10}", ms(r.load_ms));
-    let _ = writeln!(
-        out,
-        "  LCP               {:>10}  {}",
-        ms(r.lcp_ms),
-        r.lcp_ms.map_or("", |v| rate(v, 2500.0, 4000.0))
-    );
-    let _ = writeln!(
-        out,
-        "  CLS               {:>10.3}  {}",
-        r.cls,
-        rate(r.cls, 0.1, 0.25)
-    );
+/// A verdict word coloured by how good it is.
+fn verdict(p: Paint, word: &str) -> String {
+    match word {
+        "good" | "excellent" | "reasonable" => p.ok(word),
+        "needs improvement" => p.warn(word),
+        "poor" | "heavy" | "too large" => p.bad(word),
+        _ => word.to_string(),
+    }
+}
 
-    let _ = writeln!(out, "\nWeight");
-    let _ = writeln!(out, "  Requests          {:>10}", r.request_count);
+fn render(p: Paint, r: &Report) -> String {
+    let mut out = format!("{}\n", p.title("page", &r.url));
+    let ms = |v: Option<f64>| v.map_or("n/a".to_string(), |v| format!("{v:.0} ms"));
+    // A row: label, right-aligned value, optional verdict.
+    let row = |label: &str, value: String, word: &str| {
+        let line = format!("{value:>10}  {}", verdict(p, word));
+        format!("    {}\n", p.row(label, 16, line.trim_end()))
+    };
+
+    let _ = writeln!(out, "\n  {}", p.heading("Timing"));
+    out += &row(
+        "TTFB",
+        ms(r.ttfb_ms),
+        r.ttfb_ms.map_or("", |v| rate(v, 800.0, 1800.0)),
+    );
+    out += &row("DOMContentLoaded", ms(r.dom_content_loaded_ms), "");
+    out += &row("Load", ms(r.load_ms), "");
+    out += &row(
+        "LCP",
+        ms(r.lcp_ms),
+        r.lcp_ms.map_or("", |v| rate(v, 2500.0, 4000.0)),
+    );
+    out += &row("CLS", format!("{:.3}", r.cls), rate(r.cls, 0.1, 0.25));
+
+    let _ = writeln!(out, "\n  {}", p.heading("Weight"));
+    out += &row("Requests", r.request_count.to_string(), "");
     let weight = if r.total_bytes < 800_000 {
         "excellent"
     } else if r.total_bytes < 1_400_000 {
@@ -234,38 +243,34 @@ fn render(r: &Report) -> String {
     } else {
         "heavy"
     };
-    let _ = writeln!(
-        out,
-        "  Total             {:>10}  {weight}",
-        human_bytes(r.total_bytes as f64)
-    );
-    let _ = writeln!(
-        out,
-        "  Images            {:>10}",
-        human_bytes(r.image_bytes as f64)
-    );
+    out += &row("Total", human_bytes(r.total_bytes as f64), weight);
+    out += &row("Images", human_bytes(r.image_bytes as f64), "");
     if let Some(img) = images(&r.resources).max_by_key(|i| i.size) {
-        let verdict = if img.size < 100_000 {
+        let word = if img.size < 100_000 {
             "reasonable"
         } else {
             "too large"
         };
-        let _ = writeln!(
-            out,
-            "  Largest image     {:>10}  {verdict}  {}",
+        let line = format!(
+            "{:>10}  {}  {}",
             human_bytes(img.size as f64),
+            verdict(p, word),
             img.name
         );
+        let _ = writeln!(out, "    {}", p.row("Largest image", 16, &line));
     }
     if r.unknown_size_count > 0 {
         let _ = writeln!(
             out,
-            "  ({} cross-origin resource(s) report no size without Timing-Allow-Origin; not counted)",
-            r.unknown_size_count
+            "    {}",
+            p.dim(&format!(
+                "({} cross-origin resource(s) report no size without Timing-Allow-Origin; not counted)",
+                r.unknown_size_count
+            ))
         );
     }
 
-    let _ = writeln!(out, "\nBy type");
+    let _ = writeln!(out, "\n  {}", p.heading("By type"));
     for (t, size) in &r.bytes_by_type {
         let share = if r.total_bytes == 0 {
             0.0
@@ -273,7 +278,13 @@ fn render(r: &Report) -> String {
             *size as f64 / r.total_bytes as f64
         };
         let bar = "#".repeat((share * 30.0).round() as usize);
-        let _ = writeln!(out, "  {t:<16}  {:>10}  {bar}", human_bytes(*size as f64));
+        let _ = writeln!(
+            out,
+            "    {}  {:>10}  {}",
+            p.dim(&format!("{t:<16}")),
+            human_bytes(*size as f64),
+            p.accent(&bar)
+        );
     }
     out
 }

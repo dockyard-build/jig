@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::brand;
 use crate::output::{Ctx, JigError, emit};
+use crate::ui::Paint;
 use crate::util::stdout_within;
 
 #[derive(Args)]
@@ -78,9 +79,12 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         Method::Manual => {
             let url = format!("{}/releases", brand::REPO_URL);
             return emit(ctx, &json!({ "method": "manual", "url": url }), || {
+                let p = Paint::out();
                 format!(
-                    "{} wasn't installed with brew or cargo; download a release: {url}\n",
-                    brand::BIN
+                    "{} {} wasn't installed with brew or cargo\n  {}\n",
+                    p.mark_warn(),
+                    brand::BIN,
+                    p.row("download a release", 0, &url)
                 )
             });
         }
@@ -90,7 +94,7 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
     if o.dry_run {
         return emit(ctx, &doc, || format!("{line}\n"));
     }
-    eprintln!("{line}");
+    eprintln!("{}", Paint::err().dim(&line));
     // The child's output goes to stderr so stdout stays one JSON document under --json.
     let status = Command::new(argv[0])
         .args(&argv[1..])
@@ -100,7 +104,15 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
     if !status.success() {
         return Err(JigError::new("upgrade_failed", format!("`{line}` failed ({status})")).into());
     }
-    emit(ctx, &doc, || format!("upgraded with `{line}`\n"))
+    emit(ctx, &doc, || {
+        let p = Paint::out();
+        format!(
+            "{} {}  {}\n",
+            p.mark_ok(),
+            p.bold("Upgraded"),
+            p.dim(&format!("with `{line}`"))
+        )
+    })
 }
 
 #[cfg(test)]
