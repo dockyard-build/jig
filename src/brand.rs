@@ -1,6 +1,8 @@
 //! All naming comes from here so the tool can be renamed in one place.
 
 pub const BIN: &str = "jig";
+/// The short name `jig init` defines alongside the wrapper, when nothing else owns it.
+pub const SHORT: &str = "j";
 pub const PLUGIN_PREFIX: &str = "jig-";
 pub const PROVIDER_PREFIX: &str = "jig-provider-";
 pub const ENV_PREFIX: &str = "JIG_";

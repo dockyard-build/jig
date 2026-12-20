@@ -30,6 +30,8 @@ eval "$(jig init bash)"    # ~/.bashrc
 jig init fish | source     # ~/.config/fish/config.fish
 ```
 
+It also gives you `j` as a short name for `jig` (`j status`, `j wt new fix-login`), with the same tab completion. If something else already owns `j`, such as autojump, jig leaves it alone.
+
 `jig upgrade --self` updates jig with whatever installed it (brew or cargo; add `--dry-run` to see the command first).
 
 ## Quick start
@@ -53,7 +55,7 @@ Run `jig` with no arguments for a home screen: the project, branch, agents, port
 
 | Command | Description |
 |---------|-------------|
-| `init <zsh\|bash\|fish>` | Print the shell wrapper that lets jig cd your shell |
+| `init <zsh\|bash\|fish>` | Print the shell wrapper that lets jig cd your shell, plus `j` as a short name |
 | `mkcd <dir>` | Create a directory and cd into it |
 | `clone <repo> [dir] [--no-install]` | Clone a repo, install dependencies with the lockfile's package manager, cd in |
 | `start <template> <dir> [--force] [--no-post]` | Scaffold a project from a template: a builtin stack (`nextjs`, `rust`, `rust-lib`), a name from `templates.sources`, `gh:owner/repo[/subdir][#ref]`, a git URL (`#ref`, `//subdir`) or a local directory. A template's `jig-template.toml` can set `render = ["README.md", "docs/*.md"]` (replaces `{{name}}` in those files) and `[post] install = false`. Then installs dependencies (this runs the package manager, including package lifecycle scripts) and makes an initial commit; `--no-post` skips both. One positional that is a git URL hints `jig clone`; give a dir to use it as a template. Refuses a non-empty dir without `--force` |

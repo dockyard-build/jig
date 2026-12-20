@@ -33,6 +33,15 @@ const POSIX: &str = r#"@BIN@() {
   rm -f -- "$__@BIN@_tmp"
   return $__@BIN@_rc
 }
+# `@SHORT@` for `@BIN@`, unless something (autojump, an alias) already owns the name.
+if ! command -v @SHORT@ >/dev/null 2>&1; then
+  @SHORT@() { @BIN@ "$@"; }
+  if [ -n "${ZSH_VERSION-}" ]; then
+    (( $+functions[compdef] )) && compdef @SHORT@=@BIN@
+  elif complete -p @BIN@ >/dev/null 2>&1; then
+    eval "$(complete -p @BIN@ | sed 's/ @BIN@$/ @SHORT@/')"
+  fi
+fi
 "#;
 
 const FISH: &str = r#"function @BIN@
@@ -47,6 +56,12 @@ const FISH: &str = r#"function @BIN@
     rm -f $tmp
     return $rc
 end
+# `@SHORT@` for `@BIN@`, unless something already owns the name.
+if not type -q @SHORT@
+    function @SHORT@ --wraps @BIN@
+        @BIN@ $argv
+    end
+end
 "#;
 
 pub fn init(_ctx: &Ctx, shell: InitShell) -> Result<()> {
@@ -57,6 +72,7 @@ pub fn init(_ctx: &Ctx, shell: InitShell) -> Result<()> {
             InitShell::Fish => FISH,
         }
         .replace("@BIN@", brand::BIN)
+        .replace("@SHORT@", brand::SHORT)
         .replace("@CD@", &cd_env())
     );
     Ok(())

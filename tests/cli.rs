@@ -228,3 +228,22 @@ fn clone_emits_the_dir_under_json() {
     assert!(std::path::Path::new(v["dir"].as_str().unwrap()).ends_with("copy"));
     assert!(d.path().join("copy/a.txt").exists());
 }
+
+/// `jig init` defines `j`, and leaves a `j` that already exists alone.
+#[cfg(unix)]
+#[test]
+fn init_defines_the_short_name_unless_taken() {
+    let bin = assert_cmd::cargo::cargo_bin("jig");
+    let dir = bin.parent().unwrap().to_str().unwrap().to_string();
+    let run = |pre: &str| {
+        let script = format!("{pre}\neval \"$(jig init bash)\"\nj --version");
+        let out = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env("PATH", format!("{dir}:/usr/bin:/bin"))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(run("").starts_with("jig "), "{}", run(""));
+    assert_eq!(run("j() { echo mine; }").trim(), "mine");
+}
