@@ -23,3 +23,7 @@ publish-jobs = ["homebrew"]
 [dist.github-custom-runners]
 # GitHub retired the macos-14 image dist picks by default.
 aarch64-apple-darwin = "macos-latest"
+
+# `j` as a short name for everyone who installs jig.
+[dist.bin-aliases]
+jig = ["j"]

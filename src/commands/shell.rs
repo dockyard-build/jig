@@ -33,8 +33,24 @@ const POSIX: &str = r#"@BIN@() {
   rm -f -- "$__@BIN@_tmp"
   return $__@BIN@_rc
 }
-# `@SHORT@` for `@BIN@`, unless something (autojump, an alias) already owns the name.
-if ! command -v @SHORT@ >/dev/null 2>&1; then
+# `@SHORT@` runs `@BIN@` through this wrapper (so it can cd too) when the name is free or is
+# @BIN@'s own `@SHORT@` link. Anything else called `@SHORT@` (autojump, an alias) is left alone.
+__@BIN@_short_ours() {
+  if [ -n "${ZSH_VERSION-}" ]; then
+    case "$(whence -w @SHORT@ 2>/dev/null)" in
+      *": none" | "") return 0 ;;
+      *": command") [ "$(whence -p @SHORT@)" -ef "$(whence -p @BIN@)" ] ;;
+      *) return 1 ;;
+    esac
+  else
+    case "$(type -t @SHORT@ 2>/dev/null)" in
+      "") return 0 ;;
+      file) [ "$(type -P @SHORT@)" -ef "$(type -P @BIN@)" ] ;;
+      *) return 1 ;;
+    esac
+  fi
+}
+if __@BIN@_short_ours; then
   @SHORT@() { @BIN@ "$@"; }
   if [ -n "${ZSH_VERSION-}" ]; then
     (( $+functions[compdef] )) && compdef @SHORT@=@BIN@
@@ -42,6 +58,7 @@ if ! command -v @SHORT@ >/dev/null 2>&1; then
     eval "$(complete -p @BIN@ | sed 's/ @BIN@$/ @SHORT@/')"
   fi
 fi
+unset -f __@BIN@_short_ours
 "#;
 
 const FISH: &str = r#"function @BIN@
@@ -56,8 +73,11 @@ const FISH: &str = r#"function @BIN@
     rm -f $tmp
     return $rc
 end
-# `@SHORT@` for `@BIN@`, unless something already owns the name.
-if not type -q @SHORT@
+# `@SHORT@` runs `@BIN@` through this wrapper when the name is free or is @BIN@'s own link.
+if not type -q @SHORT@; or begin
+        test (type -t @SHORT@) = file
+        and test (path resolve (command -v @SHORT@)) = (path resolve (command -v @BIN@))
+    end
     function @SHORT@ --wraps @BIN@
         @BIN@ $argv
     end

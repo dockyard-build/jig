@@ -229,21 +229,63 @@ fn clone_emits_the_dir_under_json() {
     assert!(d.path().join("copy/a.txt").exists());
 }
 
-/// `jig init` defines `j`, and leaves a `j` that already exists alone.
+/// `jig init` defines `j` when the name is free or is jig's own link, and leaves any other `j` alone.
 #[cfg(unix)]
 #[test]
 fn init_defines_the_short_name_unless_taken() {
+    use std::fs;
+    use std::path::Path;
     let bin = assert_cmd::cargo::cargo_bin("jig");
-    let dir = bin.parent().unwrap().to_str().unwrap().to_string();
-    let run = |pre: &str| {
-        let script = format!("{pre}\neval \"$(jig init bash)\"\nj --version");
-        let out = std::process::Command::new("bash")
+    let tmp = tempfile::tempdir().unwrap();
+    let (ours, other) = (tmp.path().join("ours"), tmp.path().join("other"));
+    for d in [&ours, &other] {
+        fs::create_dir(d).unwrap();
+        std::os::unix::fs::symlink(&bin, d.join("jig")).unwrap();
+    }
+    std::os::unix::fs::symlink(&bin, ours.join("j")).unwrap();
+    fs::write(other.join("j"), "#!/bin/sh\necho other\n").unwrap();
+    fs::set_permissions(
+        other.join("j"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let run = |shell: &str, dir: &Path, pre: &str| {
+        let script = format!(
+            "{pre}\neval \"$(jig init {shell})\"\nwhence -w j 2>/dev/null || type -t j\nj --version"
+        );
+        let out = std::process::Command::new(shell)
             .args(["-c", &script])
-            .env("PATH", format!("{dir}:/usr/bin:/bin"))
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
             .output()
             .unwrap();
         String::from_utf8(out.stdout).unwrap()
     };
-    assert!(run("").starts_with("jig "), "{}", run(""));
-    assert_eq!(run("j() { echo mine; }").trim(), "mine");
+    for shell in ["bash", "zsh"] {
+        if std::process::Command::new(shell)
+            .arg("-c")
+            .arg("true")
+            .status()
+            .is_err()
+        {
+            continue;
+        }
+        let empty = tmp.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        std::os::unix::fs::symlink(&bin, empty.join("jig")).ok();
+        for dir in [&empty, &ours] {
+            let s = run(shell, dir, "");
+            assert!(
+                s.contains("function") && s.contains("jig "),
+                "{shell} {dir:?}: {s}"
+            );
+        }
+        assert!(
+            run(shell, &other, "").ends_with("other\n"),
+            "{shell}: another j stays"
+        );
+        assert!(
+            run(shell, &ours, "j() { echo mine; }").ends_with("mine\n"),
+            "{shell}: a j function stays"
+        );
+    }
 }

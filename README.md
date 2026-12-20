@@ -12,7 +12,7 @@ A powerful terminal toolkit for developers to streamline their workflow. Jig pro
 ## Installation
 
 ```bash
-cargo install --locked --git https://github.com/sneddonisaac/jig jig-cli   # installs the `jig` binary
+cargo install --locked --git https://github.com/sneddonisaac/jig jig-cli   # installs `jig` (the `j` short name comes with brew and the shell installer)
 # or from a checkout: cargo install --path .   (make install)
 ```
 
@@ -30,7 +30,7 @@ eval "$(jig init bash)"    # ~/.bashrc
 jig init fish | source     # ~/.config/fish/config.fish
 ```
 
-It also gives you `j` as a short name for `jig` (`j status`, `j wt new fix-login`), with the same tab completion. If something else already owns `j`, such as autojump, jig leaves it alone.
+`j` is installed alongside `jig` as a short name: `j status`, `j wt new fix-login`. With the shell integration it can cd too and gets the same tab completion. If you already have a different `j`, such as autojump's, the shell integration leaves yours in charge; `jig` always works.
 
 `jig upgrade --self` updates jig with whatever installed it (brew or cargo; add `--dry-run` to see the command first).
 
