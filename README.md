@@ -16,7 +16,7 @@ cargo install --locked --git https://github.com/dockyard-build/jig jig-cli   # i
 # or from a checkout: cargo install --path .   (make install)
 ```
 
-Once released, with Homebrew (not available yet):
+Or with Homebrew:
 
 ```bash
 brew tap dockyard-build/tap   # once
