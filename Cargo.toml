@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 description = "jig: run your dev life from the terminal"
 license = "MIT"
-repository = "https://github.com/sneddonisaac/jig"
+repository = "https://github.com/dockyard-build/jig"
 
 [[bin]]
 name = "jig"

@@ -946,15 +946,11 @@ pub fn status(cfg: &Config) -> Result<Status> {
 
 // --- The login service. ---
 
-/// Reverse DNS of the repo owner: `https://github.com/owner/repo` → `com.github.owner.jig.guard`.
+/// The launchd label, `com.github.sneddonisaac.jig.guard`. It is pinned to the repo's
+/// first owner, not derived from `REPO_URL`: a label change would strand guards that
+/// are already installed under the old one.
 pub fn label() -> String {
-    let rest = brand::REPO_URL
-        .split_once("://")
-        .map_or(brand::REPO_URL, |(_, r)| r);
-    let mut parts = rest.split('/');
-    let host: Vec<&str> = parts.next().unwrap_or_default().rsplit('.').collect();
-    let owner = parts.next().unwrap_or_default();
-    format!("{}.{owner}.{}.guard", host.join("."), brand::BIN)
+    format!("com.github.sneddonisaac.{}.guard", brand::BIN)
 }
 
 fn unit_name() -> String {
@@ -1232,7 +1228,7 @@ mod tests {
     }
 
     #[test]
-    fn label_is_reverse_dns_of_the_repo_owner() {
+    fn label_stays_pinned_to_the_first_owner() {
         assert_eq!(
             label(),
             format!("com.github.sneddonisaac.{}.guard", brand::BIN)

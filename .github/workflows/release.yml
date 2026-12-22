@@ -292,7 +292,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: true
-          repository: "sneddonisaac/homebrew-tap"
+          repository: "dockyard-build/homebrew-tap"
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       # So we have access to the formula
       - name: Fetch homebrew formulae
