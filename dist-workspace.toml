@@ -21,8 +21,9 @@ pr-run-mode = "skip"
 publish-jobs = ["homebrew"]
 
 [dist.github-custom-runners]
-# GitHub retired the macos-14 image dist picks by default. macos-15 builds for macOS 11+ (the minimum is set at compile time, not by the runner).
-aarch64-apple-darwin = "macos-15"
+# Built on an Intel runner and cross-compiled: GitHub-hosted arm64 macOS runners are often
+# unavailable. The binary still runs on macOS 11+ (set at compile time, not by the runner).
+aarch64-apple-darwin = { runner = "macos-15-intel", host = "x86_64-apple-darwin" }
 
 # `j` as a short name for everyone who installs jig.
 [dist.bin-aliases]
