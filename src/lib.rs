@@ -15,6 +15,8 @@ pub mod ports;
 pub mod procs;
 pub mod providers;
 pub mod reclaim;
+pub mod registry;
+pub mod scaffold;
 pub mod state;
 pub mod toolchain;
 pub mod trust;

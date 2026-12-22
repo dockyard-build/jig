@@ -1,7 +1,7 @@
 # jig provider protocol (version 1)
 
 Providers are pluggable backends for jig's built-in commands: where `jig deploy` deploys to,
-which coding agent `jig agent` launches, where `jig start` gets templates, and so on.
+which coding agent `jig agent` launches, where `jig create` gets templates, and so on.
 This document is the contract for writing one.
 
 There are two forms with the same semantics:
@@ -17,7 +17,7 @@ There are two forms with the same semantics:
 |-------------|-------------------------------------------------|-------|
 | `deploy`    | `deploy`, `status`, `wait`, `logs`, `rollback`  | `wait` and `deploy` may stream progress events. |
 | `agent`     | `launch`, `status`                              | `launch` returns a launch spec that jig runs itself; providers never manage processes. `status` is optional. See [Agent providers](#agent-providers). |
-| `template`  | `fetch`                                         | `jig start`: params `{source, dest, name}`; populate `dest` and return `{dir, install?}` (`install: false` skips the dependency install). Built-in providers: `git` (`gh:`, git URLs, local paths) and `builtin` (stacks). |
+| `template`  | `fetch`                                         | `jig create`: params `{source, dest, name}`; populate `dest` and return `{dir, install?}` (`install: false` skips the dependency install). Built-in providers: `git` (`gh:`, git URLs, local paths) and `builtin` (stacks). `jig create` drives `git` itself so it can ask a manifest's questions first; called as a provider, `git` answers every question with its default and runs no steps. A custom template provider fills `dest` itself, so manifests do not apply to it. |
 | `secrets`   | `pull`, `list`                                  | `jig env pull`: params `{keys, env?}`; return `{values: {KEY: "value"}}`. See [Secrets providers](#secrets-providers). |
 | `toolchain` | `check`, `install`                              | Provisional until `jig doctor --fix` ships. |
 

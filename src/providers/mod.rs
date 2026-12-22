@@ -126,6 +126,8 @@ pub enum Origin {
     Global,
     Project,
     Executable(PathBuf),
+    /// Installed with `jig provider add`; the (credential-free) source it came from.
+    Shared(String),
 }
 
 impl Origin {
@@ -135,6 +137,7 @@ impl Origin {
             Origin::Global => "global",
             Origin::Project => "project",
             Origin::Executable(_) => "executable",
+            Origin::Shared(_) => "shared",
         }
     }
 }
@@ -174,7 +177,7 @@ fn key(kind: Kind, name: &str) -> String {
     format!("providers.{kind}.{name}")
 }
 
-fn executables() -> Vec<(Kind, String, PathBuf)> {
+pub(crate) fn executables() -> Vec<(Kind, String, PathBuf)> {
     let mut out = vec![];
     for dir in plugins::search_dirs() {
         for (rest, path) in plugins::candidates(&dir, brand::PROVIDER_PREFIX) {
@@ -193,7 +196,8 @@ fn executables() -> Vec<(Kind, String, PathBuf)> {
 }
 
 /// Find provider `name` of `kind`: built-in, then global `[providers.<kind>.<name>]`, then the
-/// project's (after trust), then a `jig-provider-<kind>-<name>` executable.
+/// project's (after trust), then a `jig-provider-<kind>-<name>` executable, then a shared one
+/// from `jig provider add` (after approval), so a shared provider never shadows one of yours.
 pub fn resolve(
     cfg: &Config,
     project: &Project,
@@ -228,6 +232,14 @@ pub fn resolve(
         let p = exec::Exec::new(kind, name, path.clone());
         return Ok((Box::new(p), Origin::Executable(path)));
     }
+    if let Some(sp) = crate::registry::shared_provider(kind, name)? {
+        approve_shared(ctx, &sp)?;
+        let label = sp.origin.label();
+        return Ok((
+            Box::new(template::Template::new(kind, name, sp.ops)),
+            Origin::Shared(label),
+        ));
+    }
     let names: Vec<String> = list(cfg, project, Some(kind))
         .into_iter()
         .map(|(_, n, _)| n)
@@ -245,6 +257,41 @@ pub fn resolve(
         .into(),
         format!("`{} provider new {kind} {name}` scaffolds one", brand::BIN),
     ))
+}
+
+/// A shared provider runs commands someone else wrote: ask before its first use, and again
+/// whenever its ops change.
+fn approve_shared(ctx: &Ctx, sp: &crate::registry::SharedProvider) -> Result<()> {
+    let what = format!("{} provider `{}`", sp.kind, sp.name);
+    let ok = trust::ask(
+        ctx,
+        &sp.trust_key(),
+        &sp.fingerprint(),
+        &what,
+        &format!(
+            "run it once in a terminal to review and approve it, or pass --yes; `{} provider rm {} {}` removes it",
+            brand::BIN,
+            sp.kind,
+            sp.name
+        ),
+        || {
+            let p = crate::ui::Paint::err();
+            eprintln!(
+                "{}\n  {}\n  {}\n",
+                p.title(&format!("Shared {what} runs commands"), ""),
+                p.row("source", 6, &sp.origin.label()),
+                p.row("commit", 6, &sp.commit)
+            );
+            for l in crate::registry::ops_lines(&sp.ops) {
+                eprintln!("  {l}");
+            }
+            eprintln!();
+        },
+    )?;
+    if !ok {
+        return Err(JigError::new("untrusted", format!("{what} was not approved")).into());
+    }
+    Ok(())
 }
 
 /// Every provider, in resolution order with shadowed duplicates dropped, sorted by kind and name.
@@ -274,6 +321,13 @@ pub fn list(cfg: &Config, _project: &Project, kind: Option<Kind>) -> Vec<(Kind, 
             .into_iter()
             .map(|(k, n, p)| (k, n, Origin::Executable(p))),
     );
+    // An unreadable shared-provider record just hides them here; resolving reports the error.
+    for sp in crate::registry::shared_providers()
+        .unwrap_or_default()
+        .into_values()
+    {
+        all.push((sp.kind, sp.name, Origin::Shared(sp.origin.label())));
+    }
     let mut out: Vec<(Kind, String, Origin)> = vec![];
     for row in all {
         if kind.is_none_or(|k| k == row.0) && !out.iter().any(|o| o.0 == row.0 && o.1 == row.1) {

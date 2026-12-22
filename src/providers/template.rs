@@ -111,7 +111,7 @@ fn whole_optional(s: &str) -> Option<&str> {
 
 /// Replace every `{{name}}` in `s`; a placeholder with no value is an error naming it.
 /// Other `{{…}}` (e.g. Go templates like `{{.Names}}`) pass through untouched.
-fn substitute(s: &str, vars: &BTreeMap<String, Value>) -> Result<String> {
+pub(crate) fn substitute(s: &str, vars: &BTreeMap<String, Value>) -> Result<String> {
     let mut out = String::new();
     let mut rest = s;
     while let Some(start) = rest.find("{{") {
@@ -204,6 +204,47 @@ fn kill_group(child: &mut std::process::Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Check a shared provider's op table before it is installed: known ops for `kind`, each a
+/// string, an array of strings, `{ sh = … }` or `{ argv = … }`, and no control characters
+/// anywhere (it is shown to you for approval).
+pub fn check_ops(kind: Kind, ops: &toml::Table) -> Result<(), String> {
+    if ops.is_empty() {
+        return Err("it defines no ops".into());
+    }
+    for (op, v) in ops {
+        if !kind.ops().contains(&op.as_str()) {
+            return Err(format!(
+                "`{op}` is not a {kind} op ({})",
+                kind.ops().join(", ")
+            ));
+        }
+        let ok = match v {
+            toml::Value::String(_) => true,
+            toml::Value::Array(a) => !a.is_empty() && a.iter().all(|x| x.is_str()),
+            toml::Value::Table(t) => body(t).is_some(),
+            _ => false,
+        };
+        if !ok {
+            return Err(format!(
+                "op `{op}` must be a string, an array of strings, {{ sh = \"…\" }} or {{ argv = […] }}"
+            ));
+        }
+        if strings(v).any(|s| s.chars().any(crate::scaffold::unsafe_char)) {
+            return Err(format!("op `{op}` holds control characters"));
+        }
+    }
+    Ok(())
+}
+
+fn strings(v: &toml::Value) -> Box<dyn Iterator<Item = &str> + '_> {
+    match v {
+        toml::Value::String(s) => Box::new(std::iter::once(s.as_str())),
+        toml::Value::Array(a) => Box::new(a.iter().flat_map(strings)),
+        toml::Value::Table(t) => Box::new(t.values().flat_map(strings)),
+        _ => Box::new(std::iter::empty()),
+    }
 }
 
 /// What a table-form op runs.

@@ -4,7 +4,7 @@
 mod agent;
 pub mod deploy;
 mod dotenv_file;
-mod templates;
+pub mod templates;
 mod toolchain;
 
 use super::Provider;

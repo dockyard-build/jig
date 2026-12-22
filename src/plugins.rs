@@ -35,7 +35,9 @@ struct Described {
 pub fn builtin_names() -> Vec<String> {
     let mut v: Vec<String> = Cli::command()
         .get_subcommands()
-        .map(|c| c.get_name().to_string())
+        .flat_map(|c| {
+            std::iter::once(c.get_name().to_string()).chain(c.get_all_aliases().map(String::from))
+        })
         .collect();
     v.push("help".into());
     v

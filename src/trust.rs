@@ -48,11 +48,73 @@ pub fn fingerprint(project_toml: &toml::Table) -> String {
     // Canonical because the input is key-sorted: toml::Table is a BTreeMap (toml's
     // preserve_order is off). serde_json keeps insertion order under preserve_order, so it
     // serialises the keys in that same sorted order.
-    let json = serde_json::to_string(&t).expect("toml table serialises to JSON");
-    Sha256::digest(json.as_bytes())
+    sha_hex(&serde_json::to_string(&t).expect("toml table serialises to JSON"))
+}
+
+fn sha_hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Fingerprint of anything else jig asks approval for (a template's commands, a shared
+/// provider). Callers build `v` the same way each time, so its key order is stable.
+pub fn fingerprint_of(v: &serde_json::Value) -> String {
+    sha_hex(&v.to_string())
+}
+
+/// Whether `fp` is what was approved under `key` (e.g. `template:<source>`).
+pub fn approved(key: &str, fp: &str) -> Result<bool> {
+    let m: BTreeMap<String, String> = state::read(STORE)?;
+    Ok(m.get(key).is_some_and(|s| s == fp))
+}
+
+/// Ask before running commands from somewhere else (a remote template, a shared provider),
+/// unless `fp` is what was approved under `key`. `show` prints what would run. `--yes`
+/// approves; without a terminal it fails with `untrusted` (and `hint`). False when declined.
+pub fn ask(
+    ctx: &Ctx,
+    key: &str,
+    fp: &str,
+    what: &str,
+    hint: &str,
+    show: impl FnOnce(),
+) -> Result<bool> {
+    if approved(key, fp)? {
+        return Ok(true);
+    }
+    if !ctx.json || ctx.interactive {
+        show();
+    }
+    if !ctx.yes && !ctx.interactive {
+        return Err(JigError::new(
+            "untrusted",
+            format!("{what} runs commands you haven't approved"),
+        )
+        .with_hint(hint)
+        .into());
+    }
+    if !crate::output::confirm(ctx, "Run these commands")? {
+        return Ok(false);
+    }
+    approve(key, fp)?;
+    Ok(true)
+}
+
+/// Forget the approval under `key`; true if there was one.
+pub fn forget(key: &str) -> Result<bool> {
+    state::update(STORE, |m: &mut BTreeMap<String, String>| {
+        Ok(m.remove(key).is_some())
+    })
+}
+
+/// Record `fp` as approved under `key`.
+pub fn approve(key: &str, fp: &str) -> Result<()> {
+    state::update(STORE, |m: &mut BTreeMap<String, String>| {
+        m.insert(key.to_string(), fp.to_string());
+        Ok(())
+    })
 }
 
 /// Each command-bearing key with its value, rendered as TOML.

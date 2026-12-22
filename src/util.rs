@@ -224,3 +224,28 @@ mod tests {
         assert!(super::parse_duration("5d").is_err());
     }
 }
+
+/// `https://user:token@host/…` → `https://host/…`, so credentials never land in a commit message.
+pub fn redact(s: &str) -> String {
+    let Some(i) = s.find("://").map(|i| i + 3) else {
+        return s.to_string();
+    };
+    let auth_end = s[i..].find('/').map_or(s.len(), |e| i + e);
+    match s[i..auth_end].rfind('@') {
+        Some(at) => format!("{}{}", &s[..i], &s[i + at + 1..]),
+        None => s.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::redact;
+
+    #[test]
+    fn redacts_credentials() {
+        assert_eq!(redact("https://u:t@h/o/r.git"), "https://h/o/r.git");
+        assert_eq!(redact("https://h/o@x/r"), "https://h/o@x/r");
+        assert_eq!(redact("git@h:o/r.git"), "git@h:o/r.git");
+        assert_eq!(redact("gh:o/r"), "gh:o/r");
+    }
+}

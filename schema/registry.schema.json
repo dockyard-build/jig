@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "jig-registry.toml",
+  "description": "An index of shareable items at the root of a source (a git repo or a subdirectory of one). `jig profile add <source> [items...]` adds its profiles. Every item has a `type`; a jig that doesn't know a type skips it when adding everything and refuses it when asked for it by name. See docs/profiles.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": { "const": 1, "description": "Index version." },
+    "name": { "type": "string", "description": "The registry's name, for people." },
+    "description": { "type": "string" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "name"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "`profile` or `provider`. Other types are reserved for later jigs."
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$",
+            "description": "Unique per type. The name it is added under, unless --as gives another."
+          },
+          "description": { "type": "string" },
+          "path": {
+            "type": "string",
+            "description": "profile: the directory holding its jig-template.toml, relative to this file, without `..`."
+          },
+          "kind": {
+            "enum": ["deploy", "agent", "template", "secrets", "toolchain"],
+            "description": "provider: the kind of provider."
+          },
+          "ops": {
+            "type": "object",
+            "description": "provider: each op mapped to a command, as in a `[providers.<kind>.<name>]` table (docs/providers.md)."
+          }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "type": { "const": "profile" } } },
+            "then": { "required": ["path"], "not": { "anyOf": [{ "required": ["kind"] }, { "required": ["ops"] }] } }
+          },
+          {
+            "if": { "properties": { "type": { "const": "provider" } } },
+            "then": { "required": ["kind", "ops"], "not": { "required": ["path"] } }
+          }
+        ]
+      }
+    }
+  }
+}

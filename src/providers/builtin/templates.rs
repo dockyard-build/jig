@@ -6,24 +6,24 @@
 //!   (optional `#ref` and `//subdir`), or a local directory (absolute, `./`, `../`, `~`).
 //! - `builtin`: `builtin:<stack>` for the stacks in [`STACKS`].
 //!
-//! A template root may hold `jig-template.toml`:
-//! `render = ["README.md", "docs/*.md"]` replaces the literal `{{name}}` (the destination
-//! directory's name) in those files only; `[post] install = false` skips the install step.
-//! Render paths are relative to the template root; only the last segment may hold one `*`
-//! (e.g. `*.md`, `README*`). No other variables, no code execution. The file is not copied.
+//! A template root may hold `jig-template.toml` (see `crate::scaffold` and docs/profiles.md):
+//! questions, variables for the files listed in `render`, conditional files, npm versions and
+//! steps. The `fetch` op answers every question with its default and runs no steps; `jig create`
+//! drives the same helpers itself so it can ask first. The manifest is not copied.
 
+use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::{Kind, Provider, Request, unsupported};
 use crate::brand;
 use crate::output::JigError;
-use crate::util::run_cmd_err;
+use crate::scaffold;
+use crate::util::{redact, run_cmd_err};
 
 /// Built-in stacks, as bare template names.
 pub const STACKS: [&str; 3] = ["nextjs", "rust", "rust-lib"];
@@ -167,6 +167,297 @@ impl Drop for TmpDir {
     }
 }
 
+/// A template root ready to read: a local directory, or a clone kept alive by `_tmp`.
+pub struct Fetched {
+    pub root: PathBuf,
+    /// The commit of a cloned source.
+    pub commit: Option<String>,
+    _tmp: Option<TmpDir>,
+}
+
+impl Fetched {
+    /// Whether it came from a git remote (anything but a local directory).
+    pub fn remote(&self) -> bool {
+        self.commit.is_some()
+    }
+}
+
+impl Fetched {
+    /// A template already on disk at a known commit (an added profile).
+    pub fn stored(root: PathBuf, commit: String) -> Fetched {
+        Fetched {
+            root,
+            commit: Some(commit),
+            _tmp: None,
+        }
+    }
+}
+
+/// Shallow-clone `url` (at `git_ref`) into a temp dir; the root is `subdir` of the clone.
+/// git's own messages are shown with any credentials in the URL removed.
+pub fn clone_at(
+    url: &str,
+    git_ref: Option<&str>,
+    subdir: Option<&Path>,
+    json: bool,
+) -> Result<Fetched> {
+    let tmp = TmpDir::new()?;
+    let repo = tmp.0.join("repo");
+    let mut cmd = crate::util::git_cmd();
+    cmd.args(["clone", "-q", "--depth", "1"]);
+    if json || !std::io::stdin().is_terminal() {
+        cmd.env("GIT_TERMINAL_PROMPT", "0"); // no credential prompt without a terminal
+    }
+    if let Some(r) = git_ref {
+        cmd.args(["--branch", r]);
+    }
+    let out = cmd
+        .arg("--")
+        .arg(url)
+        .arg(&repo)
+        .stdin(std::process::Stdio::inherit())
+        .output()
+        .context("failed to run `git`")?;
+    if !out.status.success() {
+        let msg = String::from_utf8_lossy(&out.stderr).replace(url, &redact(url));
+        return Err(JigError::new(
+            "clone_failed",
+            format!("git clone of {} failed: {}", redact(url), msg.trim()),
+        )
+        .into());
+    }
+    let commit = crate::util::git(&["rev-parse", "HEAD"], &repo)?;
+    let root = match subdir {
+        Some(s) => repo.join(s),
+        None => repo.clone(),
+    };
+    // A symlinked subdir must not lead out of the clone.
+    let inside = root
+        .canonicalize()
+        .ok()
+        .zip(repo.canonicalize().ok())
+        .is_some_and(|(r, c)| r.starts_with(c));
+    if !inside || !root.is_dir() {
+        return Err(usage(format!("`{}`: subdirectory not found", redact(url))));
+    }
+    Ok(Fetched {
+        root: root.canonicalize()?,
+        commit: Some(commit),
+        _tmp: Some(tmp),
+    })
+}
+
+/// Clone (or locate) `source` and return its template root.
+pub fn fetch(source: &str, json: bool) -> Result<Fetched> {
+    let root = match parse(source)? {
+        Source::Local(p) => p,
+        Source::Remote {
+            url,
+            git_ref,
+            subdir,
+        } => return clone_at(&url, git_ref.as_deref(), subdir.as_deref(), json),
+    };
+    let root = root
+        .canonicalize()
+        .ok()
+        .filter(|r| r.is_dir())
+        .ok_or_else(|| {
+            JigError::new(
+                "template_source",
+                format!("template `{}` is not a directory", redact(source)),
+            )
+        })?;
+    Ok(Fetched {
+        root,
+        commit: None,
+        _tmp: None,
+    })
+}
+
+/// The template's manifest, or the default when it has none.
+pub fn manifest(root: &Path) -> Result<Manifest> {
+    let path = root.join(MANIFEST);
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Ok(Manifest::default());
+    }
+    scaffold::parse(&std::fs::read_to_string(&path)?)
+}
+
+/// The template variables: `name`, every answer and every resolved version.
+pub fn vars(
+    name: &str,
+    answers: &BTreeMap<String, Value>,
+    versions: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut v: BTreeMap<String, String> = answers
+        .iter()
+        .map(|(k, a)| (k.clone(), scaffold::display(a)))
+        .collect();
+    v.extend(versions.clone());
+    v.insert("name".into(), name.into());
+    v
+}
+
+/// Which template paths these answers leave out: `[[files]]` rules whose `when` fails, matching
+/// the path or a directory above it.
+pub struct Include<'a> {
+    off: Vec<&'a str>,
+}
+
+impl<'a> Include<'a> {
+    pub fn new(m: &'a Manifest, answers: &BTreeMap<String, Value>) -> Include<'a> {
+        Include {
+            off: m
+                .files
+                .iter()
+                .filter(|f| !scaffold::holds(Some(&f.when), answers))
+                .map(|f| f.path.as_str())
+                .collect(),
+        }
+    }
+
+    fn keeps(&self, rel: &str) -> bool {
+        !self
+            .off
+            .iter()
+            .any(|p| matches(p, rel) || rel.strip_prefix(*p).is_some_and(|r| r.starts_with('/')))
+    }
+}
+
+fn rel_str(rel: &Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Template entries in copy order, skipping `.git`, the root manifest and excluded paths.
+fn walk(
+    root: &Path,
+    rel: &Path,
+    inc: &Include,
+    out: &mut Vec<(String, std::fs::FileType)>,
+) -> Result<()> {
+    let mut names: Vec<_> = std::fs::read_dir(root.join(rel))?
+        .map(|e| e.map(|e| e.file_name()))
+        .collect::<std::io::Result<_>>()?;
+    names.sort();
+    for n in names {
+        if n == ".git" || (rel.as_os_str().is_empty() && n == MANIFEST) {
+            continue;
+        }
+        let r = rel.join(&n);
+        let s = rel_str(&r);
+        if !inc.keeps(&s) {
+            continue;
+        }
+        let ft = root.join(&r).symlink_metadata()?.file_type();
+        out.push((s, ft));
+        if ft.is_dir() {
+            walk(root, &r, inc, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// The files and links these answers would create, relative to the destination.
+pub fn files(root: &Path, inc: &Include) -> Result<Vec<String>> {
+    let mut all = vec![];
+    walk(root, Path::new(""), inc, &mut all)?;
+    Ok(all
+        .into_iter()
+        .filter(|(_, ft)| !ft.is_dir())
+        .map(|(r, _)| r)
+        .collect())
+}
+
+/// Render every included file the manifest lists, in memory. A `.json`/`.toml` file that parsed
+/// before its variables were filled in must still parse after.
+pub fn render(
+    root: &Path,
+    m: &Manifest,
+    inc: &Include,
+    vars: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut all = vec![];
+    walk(root, Path::new(""), inc, &mut all)?;
+    let mut out = BTreeMap::new();
+    for (f, ft) in all {
+        if !ft.is_file() || !m.render.iter().any(|p| matches(p, &f)) {
+            continue;
+        }
+        let text = match std::fs::read_to_string(root.join(&f)) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("warning: not rendering {f}: {e}");
+                continue;
+            }
+        };
+        let filled = scaffold::fill(&f, &text, vars);
+        if scaffold::parses(&f, &text) == Some(true) && scaffold::parses(&f, &filled) == Some(false)
+        {
+            return Err(JigError::new(
+                "bad_answer",
+                format!("{f} no longer parses once the answers are filled in"),
+            )
+            .with_hint("a placeholder there is probably outside a quoted string")
+            .into());
+        }
+        out.insert(f, filled);
+    }
+    Ok(out)
+}
+
+/// Copy the template into `dest` (which must exist), writing `rendered` files' new text.
+pub fn write(
+    root: &Path,
+    dest: &Path,
+    inc: &Include,
+    rendered: &BTreeMap<String, String>,
+) -> Result<()> {
+    if dest.canonicalize()?.starts_with(root) {
+        return Err(usage("the destination is inside the template"));
+    }
+    let mut all = vec![];
+    walk(root, Path::new(""), inc, &mut all)?;
+    for (rel, ft) in all {
+        let (src, dst) = (root.join(&rel), dest.join(&rel));
+        // Nothing is written through a symlink at the destination, nor below one.
+        let through = Path::new(&rel)
+            .ancestors()
+            .filter(|a| !a.as_os_str().is_empty())
+            .any(|a| {
+                dest.join(a)
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.file_type().is_symlink())
+            });
+        if through {
+            if dst
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_symlink())
+            {
+                eprintln!("warning: not writing through symlink {}", dst.display());
+            }
+            continue;
+        }
+        if ft.is_symlink() {
+            link(root, &src, &dst)?;
+        } else if ft.is_dir() {
+            std::fs::create_dir_all(&dst)?;
+        } else if ft.is_file() {
+            match rendered.get(&rel) {
+                Some(text) => {
+                    std::fs::write(&dst, text).with_context(|| format!("rendering {rel}"))?
+                }
+                None => {
+                    std::fs::copy(&src, &dst)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Git;
 
 impl Provider for Git {
@@ -182,156 +473,27 @@ impl Provider for Git {
         vec!["fetch".into()]
     }
 
+    /// The plain fetch: defaults for every question, no steps.
     fn call(&self, req: &Request) -> Result<Value> {
         if req.op != "fetch" {
             return Err(unsupported(Kind::Template, "git", &req.op));
         }
         let (source, name) = (param(req, "source")?, param(req, "name")?);
         let dest = PathBuf::from(param(req, "dest")?);
-        let _tmp; // keeps a clone alive until the copy is done
-        let root = match parse(source)? {
-            Source::Local(p) => p,
-            Source::Remote {
-                url,
-                git_ref,
-                subdir,
-            } => {
-                let tmp = TmpDir::new()?;
-                let repo = tmp.0.join("repo");
-                let mut cmd = crate::util::git_cmd();
-                cmd.args(["clone", "--depth", "1"]);
-                if req.context.json || !std::io::stdin().is_terminal() {
-                    cmd.env("GIT_TERMINAL_PROMPT", "0"); // no credential prompt without a terminal
-                }
-                if let Some(r) = &git_ref {
-                    cmd.args(["--branch", r]);
-                }
-                run_cmd_err(cmd.arg("--").arg(&url).arg(&repo))?;
-                let root = match subdir {
-                    Some(s) => repo.join(s),
-                    None => repo.clone(),
-                };
-                // A symlinked subdir must not lead out of the clone.
-                let inside = root
-                    .canonicalize()
-                    .ok()
-                    .zip(repo.canonicalize().ok())
-                    .is_some_and(|(r, c)| r.starts_with(c));
-                if !inside {
-                    return Err(usage(format!("`{source}`: subdirectory not found")));
-                }
-                _tmp = tmp;
-                root
-            }
-        };
-        let root = root
-            .canonicalize()
-            .ok()
-            .filter(|r| r.is_dir())
-            .ok_or_else(|| {
-                JigError::new(
-                    "template_source",
-                    format!("template `{source}` is not a directory"),
-                )
-            })?;
-        if dest.canonicalize()?.starts_with(&root) {
-            return Err(usage("the destination is inside the template"));
-        }
-        let manifest = manifest(&root)?;
-        let mut files = vec![];
-        copy(&root, &root, &dest, Path::new(""), &mut files)?;
-        render(&dest, &files, &manifest.render, name)?;
-        Ok(json!({ "dir": dest, "install": manifest.post.install }))
+        let f = fetch(source, req.context.json)?;
+        let m = manifest(&f.root)?;
+        let answers = scaffold::answers(&m, &[], None)?;
+        let versions = scaffold::versions(&m, &[])?;
+        let inc = Include::new(&m, &answers);
+        let rendered = render(&f.root, &m, &inc, &vars(name, &answers, &versions))?;
+        write(&f.root, &dest, &inc, &rendered)?;
+        Ok(json!({ "dir": dest, "install": m.post.install }))
     }
 }
 
-#[derive(Deserialize, Default)]
-struct Manifest {
-    #[serde(default)]
-    render: Vec<String>,
-    #[serde(default)]
-    post: Post,
-}
+pub use scaffold::Manifest;
 
-#[derive(Deserialize)]
-struct Post {
-    #[serde(default = "yes")]
-    install: bool,
-}
-
-impl Default for Post {
-    fn default() -> Post {
-        Post { install: true }
-    }
-}
-
-fn yes() -> bool {
-    true
-}
-
-fn bad_template(msg: String) -> anyhow::Error {
-    JigError::new("bad_template", msg).into()
-}
-
-fn manifest(root: &Path) -> Result<Manifest> {
-    let path = root.join(MANIFEST);
-    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-        return Ok(Manifest::default());
-    }
-    let m: Manifest = toml::from_str(&std::fs::read_to_string(&path)?)
-        .map_err(|e| bad_template(format!("{MANIFEST}: {e}")))?;
-    for p in &m.render {
-        let comps: Vec<_> = Path::new(p).components().collect();
-        let normal = !comps.is_empty() && comps.iter().all(|c| matches!(c, Component::Normal(_)));
-        let stars = p.matches('*').count();
-        let last_only = stars == 0
-            || (stars == 1
-                && !p
-                    .trim_end_matches('/')
-                    .rsplit_once('/')
-                    .is_some_and(|(d, _)| d.contains('*')));
-        if !normal || !last_only || p.ends_with('/') {
-            return Err(bad_template(format!(
-                "{MANIFEST}: render path `{p}` must be relative, without `..`, with at most one `*` in the last segment"
-            )));
-        }
-    }
-    Ok(m)
-}
-
-/// Copy the template tree, skipping `.git` and the manifest. Symlinks are kept only when they are
-/// relative and resolve inside the template; nothing is written through a symlink at the destination.
-fn copy(root: &Path, src: &Path, dst: &Path, rel: &Path, files: &mut Vec<String>) -> Result<()> {
-    let ft = src.symlink_metadata()?.file_type();
-    if dst
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        eprintln!("warning: not writing through symlink {}", dst.display());
-    } else if ft.is_symlink() {
-        link(root, src, dst)?;
-    } else if ft.is_dir() {
-        std::fs::create_dir_all(dst)?;
-        for e in std::fs::read_dir(src)? {
-            let n = e?.file_name();
-            if n == ".git" || (rel.as_os_str().is_empty() && n == MANIFEST) {
-                continue;
-            }
-            copy(root, &src.join(&n), &dst.join(&n), &rel.join(&n), files)?;
-        }
-    } else if ft.is_file() {
-        std::fs::copy(src, dst)?;
-        files.push(
-            rel.components()
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/"),
-        );
-    }
-    Ok(())
-}
-
-fn link(root: &Path, src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn link(root: &Path, src: &Path, dst: &Path) -> Result<()> {
     let target = std::fs::read_link(src)?;
     let inside = target.is_relative() && src.canonicalize().is_ok_and(|r| r.starts_with(root));
     if !inside {
@@ -368,23 +530,6 @@ fn matches(pattern: &str, rel: &str) -> bool {
         }
         None => pl == rl,
     }
-}
-
-/// Replace `{{name}}` in the copied files that match a render pattern.
-fn render(dest: &Path, files: &[String], patterns: &[String], name: &str) -> Result<()> {
-    for f in files
-        .iter()
-        .filter(|f| patterns.iter().any(|p| matches(p, f)))
-    {
-        let path = dest.join(f);
-        match std::fs::read_to_string(&path) {
-            Ok(s) if s.contains("{{name}}") => std::fs::write(&path, s.replace("{{name}}", name))
-                .with_context(|| format!("rendering {f}"))?,
-            Ok(_) => {}
-            Err(e) => eprintln!("warning: not rendering {f}: {e}"),
-        }
-    }
-    Ok(())
 }
 
 struct Builtin;

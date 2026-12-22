@@ -9,8 +9,8 @@ use clap_complete::{Shell, generate};
 
 use crate::commands::{
     agent, branch, clean, clone, config, deploy, doctor, env, gh, guard, home, hook, install, mcp,
-    open, perf, plugin, ports, provider, reclaim, save, shell, start, status, sync, sys, tasks,
-    trust, upgrade, wt,
+    open, perf, plugin, ports, profile, provider, reclaim, save, shell, start, status, sync, sys,
+    tasks, trust, upgrade, wt,
 };
 
 /// `--help` in the same look as the home screen: accent headings, plain commands, dim placeholders.
@@ -87,10 +87,11 @@ pub enum Commands {
         no_install: bool,
     },
 
-    /// Scaffold a new project from a stack template and cd into it
-    Start(start::Opts),
+    /// Create a project from a template, profile or stack and cd into it
+    #[command(visible_alias = "start")]
+    Create(start::Opts),
 
-    /// Deprecated: use `start`
+    /// Deprecated: use `create`
     #[command(hide = true)]
     Setup(start::Opts),
 
@@ -121,6 +122,12 @@ pub enum Commands {
     Plugin {
         #[command(subcommand)]
         action: plugin::Action,
+    },
+
+    /// Add, list, update and remove shared profiles for `jig create`
+    Profile {
+        #[command(subcommand)]
+        action: profile::Action,
     },
 
     /// List, scaffold and call providers (pluggable backends for deploy, agents and more)
@@ -310,6 +317,7 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
             unreachable!("handled in run")
         }
         Commands::Plugin { action } => plugin::run(ctx, action),
+        Commands::Profile { action } => profile::run(ctx, action),
         Commands::Install(o) => install::run(ctx, o),
         Commands::Sys(o) => sys::run(ctx, o),
         Commands::Reclaim(o) => reclaim::run(ctx, o),
@@ -342,9 +350,9 @@ fn run_builtin(ctx: &Ctx, command: Commands) -> anyhow::Result<()> {
             dir,
             no_install,
         } => clone::run(ctx, &repo, dir, no_install),
-        Commands::Start(opts) => start::run(ctx, opts),
+        Commands::Create(opts) => start::run(ctx, opts),
         Commands::Setup(opts) => {
-            deprecated("setup", "start");
+            deprecated("setup", "create");
             start::run(ctx, opts)
         }
         Commands::Open { path } => open::run(ctx, &path),

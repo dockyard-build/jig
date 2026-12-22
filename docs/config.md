@@ -16,7 +16,7 @@ Layers, highest first: environment, project `jig.toml`, global config.
 | `deploy.provider` | string | none (asked on first use) | any | Deploy provider for `jig deploy`: `vercel`, `netlify`, `fly`, or one you define or install. |
 | `secrets.provider` | string | none | any | Secrets provider for `jig env pull` (`dotenv-file` or your own). |
 | `secrets.dotenv-file.path` | string | none | global only | The dotenv file the `dotenv-file` provider copies keys from. |
-| `templates.sources` | table or array | none | global only | Named `jig start` templates: `name = "source"` pairs, or a list of sources named by their last path segment. A source is `gh:owner/repo[/subdir][#ref]`, a git URL or a local path. |
+| `templates.sources` | table or array | none | global only | Named `jig create` templates: `name = "source"` pairs, or a list of sources named by their last path segment. A source is `gh:owner/repo[/subdir][#ref]`, a git URL or a local path. |
 | `toolchain.provider` | string | first usable of mise, brew, rustup, corepack | global only | Provider that installs missing tools (`jig install`, `jig doctor --fix`). |
 | `worktrees.dir` | string | `<repo>.worktrees` next to the repo | global only | Where worktrees go: `<dir>/<repo>/<name>`. `~` is expanded. |
 | `ports.base` | integer | `4000` | global only | First port of the first worktree port block. |
