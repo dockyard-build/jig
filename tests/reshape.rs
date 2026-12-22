@@ -176,7 +176,7 @@ fn setup_alias_warns() {
         .failure()
         .stdout("")
         .stderr(predicate::str::contains(
-            "`setup` is deprecated, use `jig start`",
+            "`setup` is deprecated, use `jig create`",
         ));
     jig()
         .current_dir(d.path())

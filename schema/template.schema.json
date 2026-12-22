@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "jig-template.toml",
+  "description": "The manifest of a jig template or profile, at the template root. See docs/profiles.md. Without `version`, unknown top-level keys are ignored (templates written for older jigs); with it, they are an error.",
+  "type": "object",
+  "additionalProperties": true,
+  "$defs": {
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "not": { "const": "name" }
+    },
+    "path": {
+      "type": "string",
+      "description": "Relative to the template root, no `..`, at most one `*`, in the last segment."
+    },
+    "when": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Every key must match an answer of an earlier question. A list matches any of its values; for a multiselect, a value matches when it was selected. A question that was not asked matches nothing.",
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "string" },
+          { "type": "boolean" },
+          { "type": "array", "minItems": 1, "items": { "type": ["string", "boolean"] } }
+        ]
+      }
+    }
+  },
+  "properties": {
+    "version": {
+      "const": 1,
+      "description": "Manifest version. A jig that reads an older version refuses a newer one."
+    },
+    "type": {
+      "const": "profile",
+      "description": "Optional; a template manifest is always a profile."
+    },
+    "name": { "type": "string", "description": "Shown when picking a template." },
+    "description": { "type": "string", "description": "One line, shown when picking a template." },
+    "render": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/path" },
+      "description": "Files whose `{{variables}}` are filled in. Other files are copied as they are."
+    },
+    "versions": {
+      "type": "object",
+      "description": "npm packages resolved at create time; each key is a variable, overridable with --set.",
+      "propertyNames": { "$ref": "#/$defs/key" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["npm"],
+        "properties": {
+          "npm": { "type": "string", "description": "Package name, e.g. `payload` or `@scope/pkg`." },
+          "tag": { "type": "string", "default": "latest", "description": "dist-tag to resolve." }
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "type", "prompt"],
+        "properties": {
+          "key": { "$ref": "#/$defs/key" },
+          "type": { "enum": ["text", "select", "multiselect", "confirm"] },
+          "prompt": { "type": "string" },
+          "options": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[^,]+$" },
+            "description": "select and multiselect only."
+          },
+          "default": {
+            "type": ["string", "boolean", "array"],
+            "description": "text/select: a string; confirm: a bool; multiselect: a list of options. Without one the question is required (a multiselect defaults to none)."
+          },
+          "validate": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["pattern"],
+            "description": "text only.",
+            "properties": {
+              "pattern": { "type": "string", "description": "A regular expression the answer must match." },
+              "message": { "type": "string", "description": "Shown when it doesn't." }
+            }
+          },
+          "when": { "$ref": "#/$defs/when" }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "description": "Paths (a file, a directory, or a `*` pattern) copied only when `when` holds. Unlisted paths are always copied.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "when"],
+        "properties": {
+          "path": { "$ref": "#/$defs/path" },
+          "when": { "$ref": "#/$defs/when" }
+        }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "description": "Commands run in the new project after the dependency install, in order. Each is an argv list, no shell; variables fill in per argument.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["run"],
+        "properties": {
+          "run": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string" },
+            "description": "The first element (the program) can't hold a variable."
+          },
+          "when": { "$ref": "#/$defs/when" }
+        }
+      }
+    },
+    "post": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "install": { "type": "boolean", "default": true, "description": "Install dependencies after copying." }
+      }
+    }
+  }
+}

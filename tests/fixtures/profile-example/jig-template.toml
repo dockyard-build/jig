@@ -1,0 +1,53 @@
+# An example profile: a small Next.js site with a choice of database.
+# See docs/profiles.md for every key.
+version = 1
+name = "example-site"
+description = "A small Next.js site with a choice of database"
+render = ["package.json", "README.md", ".env.example"]
+
+[versions]
+next = { npm = "next", tag = "latest" }
+
+[[questions]]
+key = "description"
+type = "text"
+prompt = "One-line description?"
+default = "A new site"
+
+[[questions]]
+key = "database"
+type = "select"
+prompt = "Which database?"
+options = ["postgres", "sqlite"]
+default = "postgres"
+
+[[questions]]
+key = "docker"
+type = "confirm"
+prompt = "Add a Docker Compose file for Postgres?"
+default = true
+when = { database = "postgres" }
+
+[[questions]]
+key = "features"
+type = "multiselect"
+prompt = "Extras?"
+options = ["auth", "blog"]
+
+[[questions]]
+key = "port"
+type = "text"
+prompt = "Dev server port?"
+default = "3000"
+validate = { pattern = "^[0-9]{2,5}$", message = "a port number, like 3000" }
+
+[[files]]
+path = "docker-compose.yml"
+when = { docker = true }
+
+[[files]]
+path = "src/blog"
+when = { features = "blog" }
+
+[[steps]]
+run = ["pnpm", "run", "setup", "--db={{database}}", "{{features}}"]

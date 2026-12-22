@@ -4,7 +4,7 @@ A powerful terminal toolkit for developers to streamline their workflow. Jig pro
 
 ## Features
 
-- **Projects**: clone and install (`clone`), scaffold (`start`), clean build artifacts (`clean`)
+- **Projects**: clone and install (`clone`), scaffold from templates and profiles (`create`, `profile`), clean build artifacts (`clean`)
 - **Performance**: built-in HTTP load tester with a live chart (`perf load`), Web Vitals and page weight via headless Chrome (`perf page`)
 - **Workflow**: git worktrees with their own ports, parallel coding agents, deploy to Vercel, Netlify, Fly or your own provider, shell integration that cds for you
 - **Config**: TOML settings, global plus per-project `jig.toml`
@@ -22,7 +22,7 @@ Once released, with Homebrew (not available yet):
 brew install sneddonisaac/tap/jig
 ```
 
-Then add the shell integration so `mkcd`, `clone` and `start` can cd into the new directory:
+Then add the shell integration so `mkcd`, `clone` and `create` can cd into the new directory:
 
 ```bash
 eval "$(jig init zsh)"     # ~/.zshrc
@@ -58,7 +58,8 @@ Run `jig` with no arguments for a home screen: the project, branch, agents, port
 | `init <zsh\|bash\|fish>` | Print the shell wrapper that lets jig cd your shell, plus `j` as a short name |
 | `mkcd <dir>` | Create a directory and cd into it |
 | `clone <repo> [dir] [--no-install]` | Clone a repo, install dependencies with the lockfile's package manager, cd in |
-| `start <template> <dir> [--force] [--no-post]` | Scaffold a project from a template: a builtin stack (`nextjs`, `rust`, `rust-lib`), a name from `templates.sources`, `gh:owner/repo[/subdir][#ref]`, a git URL (`#ref`, `//subdir`) or a local directory. A template's `jig-template.toml` can set `render = ["README.md", "docs/*.md"]` (replaces `{{name}}` in those files) and `[post] install = false`. Then installs dependencies (this runs the package manager, including package lifecycle scripts) and makes an initial commit; `--no-post` skips both. One positional that is a git URL hints `jig clone`; give a dir to use it as a template. Refuses a non-empty dir without `--force` |
+| `create [<template> <dir>] [--set k=v]... [--dry-run] [--force] [--no-post]` | Scaffold a project (alias `start`) from an added profile, a builtin stack (`nextjs`, `rust`, `rust-lib`), a name from `templates.sources`, `gh:owner/repo[/subdir][#ref]`, a git URL (`#ref`, `//subdir`) or a local directory. A template's `jig-template.toml` can ask questions, fill answers and npm versions into files, include files conditionally and list steps to run: see [docs/profiles.md](docs/profiles.md). `--set` answers a question up front; without a terminal (or with `--json`/`--yes`) defaults are used and missing answers are an error. Then installs dependencies (this runs the package manager, including package lifecycle scripts), runs the template's steps and makes an initial commit; `--no-post` skips all three. A remote template's commands run only once approved (`untrusted` without a terminal unless `--yes`). `--dry-run` shows the answers, versions, files and commands. One positional that is a git URL hints `jig clone`; give a dir to use it as a template. Refuses a non-empty dir without `--force` |
+| `profile add <source> [items...] [--as name]`, `ls`, `show <name>`, `update [name]`, `rm <name>` | Shared profiles for `create`: add one profile, or the profiles a `jig-registry.toml` lists, pinned to the source's commit; `update` shows what changed before moving the pin. With no arguments in a terminal, `create` lists added profiles, `templates.sources` names and stacks. See [docs/profiles.md](docs/profiles.md) |
 | `open [path]` | Open in config `editor`, else `$VISUAL`, `$EDITOR`, else `code` |
 | `clean [--dry-run] [-y]` | Remove node_modules, target, .next, dist, build, .turbo, .svelte-kit, .parcel-cache, coverage and .DS_Store files from the project root (git repos only; skips anything git tracks and dirs without their package.json/Cargo.toml beside them) |
 | `deploy [--provider P] [--env E] [--prod] [--dry-run] [-- args]`, `deploy status\|logs [target]\|rollback [target]` | Deploy with a provider: built-in `vercel`, `netlify`, `fly`, or your own (config `deploy.provider`) |
@@ -116,7 +117,7 @@ See [docs/plugins.md](docs/plugins.md).
 
 ## Providers
 
-Providers are pluggable backends for deploy, agents, templates, secrets and toolchains. Wrap an existing CLI with a TOML template, or write an executable `jig-provider-<kind>-<name>` that speaks JSON over stdin/stdout. `jig provider new <kind> <name> --lang sh|node|python|rust` scaffolds one, `jig provider ls` shows what resolves. Overview in [docs/providers.md](docs/providers.md), the contract in [docs/protocol.md](docs/protocol.md).
+Providers are pluggable backends for deploy, agents, templates, secrets and toolchains. Wrap an existing CLI with a TOML template, or write an executable `jig-provider-<kind>-<name>` that speaks JSON over stdin/stdout. `jig provider new <kind> <name> --lang sh|node|python|rust` scaffolds one, `jig provider ls` shows what resolves and where it came from. `jig provider add <source> [items...]` installs TOML providers a registry shares (approved before first use, never shadowing yours), with `update` and `rm`. Overview in [docs/providers.md](docs/providers.md), the contract in [docs/protocol.md](docs/protocol.md).
 
 ## Agents
 
@@ -162,7 +163,7 @@ At most once a day, when stderr is a terminal, jig checks GitHub for a newer rel
 - `-y/--yes` skips prompts; `-v`/`-vv` adds logging on stderr. Without a terminal nothing prompts: a command that needs a yes fails with `confirmation_required` unless you pass `--yes`, and answering no exits 1 with `cancelled`.
 - Usage errors under `--json` are the same error document with code `usage` (exit 2).
 - `init` and `completions` print raw shell code (and `config schema` raw JSON schema), not a JSON document; `--help` prints help text.
-- Commands that delete, deploy or touch a remote take `--dry-run`. Exempt: `clone`, `mkcd` and `start` (they only create a new directory), `pull` (a fast-forward of your own branch), `config set|unset|edit` (your own settings; `config get` shows the value) and `trust` (`trust --show` is its preview).
+- Commands that delete, deploy or touch a remote take `--dry-run`. Exempt: `clone` and `mkcd` (they only create a new directory), `pull` (a fast-forward of your own branch), `config set|unset|edit` (your own settings; `config get` shows the value) and `trust` (`trust --show` is its preview).
 
 ## Development
 

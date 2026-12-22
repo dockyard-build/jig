@@ -115,7 +115,9 @@ const GROUPS: [(&str, &[&str]); 6] = [
     ),
     (
         "Project",
-        &["start", "clone", "mkcd", "clean", "env", "trust"],
+        &[
+            "create", "profile", "clone", "mkcd", "clean", "env", "trust",
+        ],
     ),
     ("Machine", &["sys", "guard", "doctor", "install", "perf"]),
     (
@@ -138,7 +140,7 @@ fn context(d: &Value) -> Vec<(&'static str, String)> {
         return rows;
     }
     let Some(name) = d["project"]["name"].as_str() else {
-        rows.push(("project", "none here, clone or start one".to_string()));
+        rows.push(("project", "none here, clone or create one".to_string()));
         return rows;
     };
     rows.push(("project", printable(name).into_owned()));
@@ -196,7 +198,7 @@ fn next(d: &Value) -> String {
     if d["warnings"].as_array().is_some_and(|w| !w.is_empty()) {
         format!("{bin} doctor")
     } else if d["project"]["name"].is_null() {
-        format!("{bin} clone <repo>  or  {bin} start <stack> <dir>")
+        format!("{bin} clone <repo>  or  {bin} create <stack> <dir>")
     } else if d["branch"]["behind"].as_u64().is_some_and(|n| n > 0) {
         format!("{bin} pull")
     } else if d["agents"].as_array().is_some_and(|a| !a.is_empty()) {

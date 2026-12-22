@@ -55,3 +55,49 @@ fn guard_doc_covers_every_guard_key_and_is_linked() {
     }
     assert!(include_str!("../README.md").contains("docs/guard.md"));
 }
+
+#[test]
+fn profiles_doc_covers_the_manifest_and_the_example_parses() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../schema/template.schema.json")).unwrap();
+    let doc = include_str!("../docs/profiles.md");
+    for k in schema["properties"].as_object().unwrap().keys() {
+        assert!(doc.contains(&format!("`{k}`")), "profiles.md lacks `{k}`");
+    }
+    let example = include_str!("fixtures/profile-example/jig-template.toml");
+    let m = jig::scaffold::parse(example).unwrap();
+    assert!(!m.questions.is_empty() && !m.steps.is_empty() && !m.files.is_empty());
+    assert!(include_str!("../README.md").contains("docs/profiles.md"));
+}
+
+#[test]
+fn profiles_doc_covers_the_registry_index() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../schema/registry.schema.json")).unwrap();
+    let doc = include_str!("../docs/profiles.md");
+    let item = &schema["properties"]["items"]["items"]["properties"];
+    for k in item.as_object().unwrap().keys() {
+        assert!(
+            doc.contains(&format!("`{k}`")),
+            "profiles.md lacks item key `{k}`"
+        );
+    }
+    for cmd in [
+        "profile add",
+        "profile ls",
+        "profile show",
+        "profile update",
+        "profile rm",
+    ] {
+        assert!(doc.contains(cmd), "profiles.md lacks `{cmd}`");
+    }
+}
+
+#[test]
+fn providers_doc_covers_shared_providers() {
+    let doc = include_str!("../docs/providers.md");
+    for cmd in ["provider add", "provider update", "provider rm", "shared"] {
+        assert!(doc.contains(cmd), "providers.md lacks `{cmd}`");
+    }
+    assert!(include_str!("../docs/trust.md").contains("provider:<kind>.<name>"));
+}

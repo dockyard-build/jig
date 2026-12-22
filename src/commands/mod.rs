@@ -16,6 +16,7 @@ pub mod open;
 pub mod perf;
 pub mod plugin;
 pub mod ports;
+pub mod profile;
 pub mod provider;
 pub mod reclaim;
 pub mod save;
