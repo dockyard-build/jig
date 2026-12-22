@@ -590,3 +590,23 @@ fn set_needs_a_template_with_questions() {
         .code(2)
         .stderr(predicate::str::contains("--set needs a template"));
 }
+
+#[test]
+fn template_file_names_are_escaped_when_shown() {
+    let e = env();
+    fs::write(e.p().join("tpl/evil\x1b[2Kname"), "x").unwrap();
+    let out = e
+        .jig()
+        .args(["create", "./tpl", "app", "--dry-run", "--set", "next=2"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let all = [out.stdout, out.stderr].concat();
+    let text = String::from_utf8_lossy(&all);
+    assert!(!text.contains('\x1b'), "{text:?}");
+    assert!(text.contains("\\u{1b}"), "{text:?}");
+}

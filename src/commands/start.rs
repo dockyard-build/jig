@@ -419,7 +419,7 @@ fn from_manifest(
             }
             s += &format!("\n{}\n", p.heading("files"));
             for f in &files {
-                s += &format!("  {f}\n");
+                s += &format!("  {}\n", scaffold::printable(f));
             }
             if !o.no_post && !shown.is_empty() {
                 s += &format!("\n{}\n", p.heading("commands"));

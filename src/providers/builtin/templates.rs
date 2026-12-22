@@ -389,7 +389,10 @@ pub fn render(
         let text = match std::fs::read_to_string(root.join(&f)) {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("warning: not rendering {f}: {e}");
+                eprintln!(
+                    "warning: not rendering {}: {e}",
+                    crate::scaffold::printable(&f)
+                );
                 continue;
             }
         };
@@ -436,7 +439,10 @@ pub fn write(
                 .symlink_metadata()
                 .is_ok_and(|m| m.file_type().is_symlink())
             {
-                eprintln!("warning: not writing through symlink {}", dst.display());
+                eprintln!(
+                    "warning: not writing through symlink {}",
+                    crate::scaffold::printable(&dst.display().to_string())
+                );
             }
             continue;
         }
@@ -499,7 +505,7 @@ pub(crate) fn link(root: &Path, src: &Path, dst: &Path) -> Result<()> {
     if !inside {
         eprintln!(
             "warning: skipping symlink {} (it points outside the template)",
-            src.display()
+            crate::scaffold::printable(&src.display().to_string())
         );
         return Ok(());
     }
@@ -513,7 +519,10 @@ pub(crate) fn link(root: &Path, src: &Path, dst: &Path) -> Result<()> {
     #[cfg(not(unix))]
     {
         let _ = dst;
-        eprintln!("warning: skipping symlink {} on this OS", src.display());
+        eprintln!(
+            "warning: skipping symlink {} on this OS",
+            crate::scaffold::printable(&src.display().to_string())
+        );
     }
     Ok(())
 }
