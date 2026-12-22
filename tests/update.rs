@@ -241,18 +241,18 @@ fn upgrade_via_brew_runs_brew() {
     upgrade(dir.path(), exe, &["--dry-run"], &bin)
         .assert()
         .success()
-        .stdout("brew upgrade sneddonisaac/tap/jig\n");
+        .stdout("brew upgrade dockyard-build/tap/jig\n");
     assert!(!fs::read_to_string(&log).unwrap().contains("upgrade"));
     upgrade(dir.path(), exe, &[], &bin)
         .assert()
         .success()
         .stderr(predicates::str::contains(
-            "brew upgrade sneddonisaac/tap/jig",
+            "brew upgrade dockyard-build/tap/jig",
         ));
     assert!(
         fs::read_to_string(&log)
             .unwrap()
-            .contains("upgrade sneddonisaac/tap/jig")
+            .contains("upgrade dockyard-build/tap/jig")
     );
 }
 
@@ -270,7 +270,7 @@ fn upgrade_via_cargo_home_bin_runs_cargo() {
         .assert()
         .success()
         .stdout(predicates::str::contains(
-            "cargo install --locked --git https://github.com/sneddonisaac/jig jig-cli",
+            "cargo install --locked --git https://github.com/dockyard-build/jig jig-cli",
         ));
     upgrade(dir.path(), &exe, &[], &bin)
         .env("CARGO_HOME", &home)
@@ -278,7 +278,7 @@ fn upgrade_via_cargo_home_bin_runs_cargo() {
         .success();
     assert_eq!(
         fs::read_to_string(&log).unwrap().trim(),
-        "install --locked --git https://github.com/sneddonisaac/jig jig-cli"
+        "install --locked --git https://github.com/dockyard-build/jig jig-cli"
     );
 }
 
@@ -292,7 +292,7 @@ fn upgrade_elsewhere_prints_releases_url() {
         .assert()
         .success()
         .stdout(predicates::str::contains(
-            "https://github.com/sneddonisaac/jig/releases",
+            "https://github.com/dockyard-build/jig/releases",
         ));
 }
 

@@ -12,14 +12,15 @@ A powerful terminal toolkit for developers to streamline their workflow. Jig pro
 ## Installation
 
 ```bash
-cargo install --locked --git https://github.com/sneddonisaac/jig jig-cli   # installs `jig` (the `j` short name comes with brew and the shell installer)
+cargo install --locked --git https://github.com/dockyard-build/jig jig-cli   # installs `jig` (the `j` short name comes with brew and the shell installer)
 # or from a checkout: cargo install --path .   (make install)
 ```
 
-Once released, with Homebrew (not available yet):
+Or with Homebrew:
 
 ```bash
-brew install sneddonisaac/tap/jig
+brew tap dockyard-build/tap   # once
+brew install jig
 ```
 
 Then add the shell integration so `mkcd`, `clone` and `create` can cd into the new directory:
